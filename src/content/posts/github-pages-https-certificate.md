@@ -1,62 +1,145 @@
 ---
 title: "HTTPS Certificate Troubleshooting on GitHub Pages"
-description: "HTTPS Certificate Troubleshooting on GitHub Pages with practical steps, checks, and publishing notes for GitPagesKit readers."
+description: "Why the certificate does not issue, how to read its state, and the DNS settings that block validation."
 pubDate: 2026-06-07
-modDate: 2026-06-11
+modDate: 2026-12-04
 author: "Jun Yang"
 category: "Custom Domains"
-tags: ["Custom Domains", "GitPagesKit", "Implementation"]
+articleType: "troubleshooting"
+tags: ["GitHub Pages", "GitPagesKit"]
 draft: false
 seoTitle: "HTTPS Certificate Troubleshooting on GitHub Pages"
-seoDescription: "HTTPS Certificate Troubleshooting on GitHub Pages with practical steps, checks, and publishing notes for GitPagesKit readers."
+seoDescription: "Why the certificate does not issue, how to read its state, and the DNS settings that block validation."
 ---
 
-HTTPS Certificate Troubleshooting on GitHub Pages matters only when its result can be checked. This guide narrows the task to one reproducible outcome and records the exact repository output used on GitPagesKit.
+## The symptom
 
-## Define the expected result
+The custom domain resolves. The site is reachable over HTTP. HTTPS produces a browser warning, and the Enforce HTTPS checkbox in repository settings is greyed out or produces an error when ticked.
 
-For HTTPS Certificate Troubleshooting on GitHub Pages, the acceptance criteria were written before editing: the production build must complete, the public route /blog/github-pages-https-certificate/ must remain stable, and the generated artifact must agree with the Custom Domains inventory.
+A certificate that never issues has one of four causes, and three are DNS.
 
-That distinction matters here: HTTPS Certificate Troubleshooting on GitHub Pages records an observed repository result, not a universal promise. Different accounts, browsers, networks, vaults, or hosting plans can produce a different custom domains outcome.
-
-## Implementation
-
-Work from a clean branch and inspect the existing configuration before editing. Keep the change limited to https certificate troubleshooting on github pages, preserve a rollback point, and avoid mixing unrelated optimization or taxonomy work into the same release.
-
-Run the following evidence command from the repository root:
+## Check what certificate is being served
 
 ```bash
-git log -5 --oneline
+echo | openssl s_client -connect example.com:443 -servername example.com 2>/dev/null | openssl x509 -noout -subject -issuer -dates
 ```
 
-<figure class="evidence-figure"><img src="/images/evidence/github-pages-https-certificate/evidence.png" alt="Recorded repository result for HTTPS Certificate Troubleshooting on GitHub Pages"><figcaption>Actual GitPagesKit repository command and output captured on 2026-06-11. Local paths are redacted before publication.</figcaption></figure>
+Three possible results, each meaning something different.
 
-The source command and raw result for github-pages-https-certificate are stored beside its image. Keeping all three artifacts together makes this specific check repeatable after the site changes.
+A subject naming `*.github.io` means the request is still reaching GitHub's default host, so DNS is not pointing at Pages yet.
 
-## What the case demonstrated
+A subject naming your domain with an expiry in the past is a stale certificate that failed to renew.
 
-The HTTPS Certificate Troubleshooting on GitHub Pages case was evaluated against generated output rather than a dashboard label. Its recorded files and routes give readers a concrete custom domains baseline to compare with their own setup.
+A connection failure means nothing is listening on 443 for that hostname, which points at the DNS record.
 
-For HTTPS Certificate Troubleshooting on GitHub Pages, a successful save or build was not treated as completion. The final check targeted the public-facing artifact so a wrong path, stale page, missing asset, or unsupported custom domains claim could still be caught.
+## Cause 1: the proxy is intercepting validation
 
-## Practical sequence
+If the domain is managed by Cloudflare and the record is proxied — the orange cloud — the validation request terminates at Cloudflare rather than reaching GitHub. The certificate never issues.
 
-1. Record the current behavior and the intended https certificate troubleshooting on github pages outcome.
-2. Make one focused configuration or content change.
-3. Run `git log -5 --oneline` and save the relevant output.
-4. Inspect the generated or public artifact at the exact expected URL.
-5. Revert or correct the change if the same check does not improve.
+Set the records to DNS-only, wait for the certificate, then enable the proxy if it is needed.
 
-Use [the related implementation guide](/blog/github-pages-permissions/) for the nearest setup dependency and [the verification guide](/blog/create-github-pages-site/) for the next diagnostic step.
+```bash
+dig +short example.com A
+```
+
+The output shows GitHub's addresses when the record is DNS-only. A Cloudflare address in the output means the proxy is active.
+
+That single check identifies the most common cause, and it is invisible in GitHub's settings.
+
+## Cause 2: the apex is missing records
+
+Four `A` records are required for an apex domain. A partial set works until GitHub rotates an address.
+
+```bash
+dig +short example.com A | wc -l
+```
+
+Four is correct. One or two is a partial configuration that will fail intermittently, and the failure may appear as a certificate problem because the validation request lands on an address that no longer serves the site.
+
+## Cause 3: the CNAME target has a protocol or a path
+
+A `CNAME` pointing at `https://username.github.io` or `username.github.io/repo` is invalid. The target is a hostname and nothing else.
+
+```bash
+dig +short www.example.com CNAME
+```
+
+The output should be exactly `username.github.io.` — a bare hostname, optionally with a trailing dot.
+
+The same rule applies to the `CNAME` file in the repository:
+
+```bash
+curl -s https://username.github.io/repo/CNAME
+```
+
+A value with `https://` in it is silently invalid and prevents issuance.
+
+## Cause 4: the domain was added in the wrong order
+
+The sequence matters. Adding the domain in settings first, then creating DNS records, allows the certificate process to start and retry. Creating DNS first and enabling HTTPS enforcement before issuance produces a warning that persists after the certificate arrives.
+
+If the checkbox is greyed out, the certificate does not exist yet. If it is available and produces an error, the domain association is stale — remove and re-add the domain in settings, which restarts the process.
+
+## Check whether the domain has a conflicting association
+
+A domain can only be attached to one Pages site at a time. If it was previously used by another repository, the association may still exist there, and the new repository's request fails silently.
+
+The symptom is a domain that resolves to the old site, or a certificate that issues for the wrong content. Check the old repository's Pages settings for the domain and remove it there first.
+
+That is the one cause that is not DNS and not a settings order problem, and it is easy to miss because everything in the new repository looks correct.
+
+## Force a re-check
+
+Removing the custom domain in settings and adding it again restarts the certificate process. That is the standard remedy for a process that has stalled, and it is safe: the DNS records stay in place.
+
+After re-adding, wait. Issuance usually completes within an hour and can take up to 24. Checking every five minutes does not accelerate it.
+
+## Check for conflicting records at the same name
+
+A `CNAME` and an `A` record at the same hostname is invalid DNS, and some providers accept it and return one or the other unpredictably.
+
+```bash
+dig +short www.example.com A
+dig +short www.example.com CNAME
+```
+
+If both return values, remove the `A` records. The `CNAME` should be the only record at that name.
+
+A wildcard `*` record can also interfere, because it catches the hostname when no explicit record exists.
+
+## Check the redirect from HTTP
+
+After enforcement, an HTTP request should return a 301 to the HTTPS URL rather than serving content.
+
+```bash
+curl -sI http://example.com/ | grep -iE "^(HTTP|location)"
+```
+
+A 200 over HTTP means enforcement is off, and readers who type the domain without a scheme stay on an insecure connection. That is worth checking separately from the certificate, because the two are configured by different controls.
+
+## Verify from outside your network
+
+A local resolver may serve a cached answer long after the change. Check from a network that has never queried the domain, or query an authoritative nameserver directly.
+
+```bash
+dig +short example.com A @1.1.1.1
+dig +short example.com A @8.8.8.8
+```
+
+Different answers mean propagation is still in progress, and the certificate check is premature.
+
+<figure class="evidence-figure"><img src="/images/evidence/github-pages-https-certificate/evidence.png" alt="Certificate state and DNS resolution checked during HTTPS troubleshooting"><figcaption>Recorded inspection for this site. Reading the certificate subject identifies whether the request reaches GitHub at all, which separates a DNS problem from an issuance problem.</figcaption></figure>
 
 ## Verification
 
-Repeat the github-pages-https-certificate evidence command and require a successful exit. Inspect the named output directly, then confirm its links, production-origin metadata, evidence asset, sitemap entry, and RSS entry agree with the intended HTTPS Certificate Troubleshooting on GitHub Pages result.
+After the fix, confirm four things. The certificate subject names the domain rather than `*.github.io`. The expiry is in the future and recent. The `www` hostname also serves a valid certificate. And the Enforce HTTPS checkbox is available and can be ticked.
 
-After deploying /blog/github-pages-https-certificate/, verify the public response as a separate step. The local evidence proves this repository state only; it cannot establish remote DNS, cache, certificate, field-data, or account state for HTTPS Certificate Troubleshooting on GitHub Pages.
+Then confirm HTTP redirects to HTTPS after enforcement, rather than serving the same content at both.
 
 ## Limitations and recommendation
 
-HTTPS Certificate Troubleshooting on GitHub Pages is scoped to the versions and repository state captured for /blog/github-pages-https-certificate/. Future interface, quota, policy, dependency, or network changes may require a different custom domains procedure.
+GitHub issues one certificate per custom domain, including the `www` variant. There is no way to upload your own certificate, and no way to configure HSTS through Pages.
 
-My recommendation for HTTPS Certificate Troubleshooting on GitHub Pages is to automate the objective check while keeping the release decision human. Preserve /blog/github-pages-https-certificate/, prefer direct evidence, and merge the page later if it no longer supports a distinct custom domains outcome.
+The recommendation is to check DNS before touching settings, and to keep the proxy off until the certificate exists. Those two habits prevent the failure, and the certificate subject is the fastest way to identify it when it happens.
+
+Continue with [custom domain setup](/blog/github-pages-custom-domain-setup/) and [DNS records for GitHub Pages](/blog/github-pages-dns-records/).

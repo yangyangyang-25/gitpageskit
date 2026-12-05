@@ -1,62 +1,132 @@
 ---
 title: "Workflow Permissions for GitHub Pages Deployments"
-description: "Workflow Permissions for GitHub Pages Deployments with practical steps, checks, and publishing notes for GitPagesKit readers."
+description: "Which scopes the deploy action needs, why id-token matters, and how to keep a static build from holding write access."
 pubDate: 2026-06-07
-modDate: 2026-06-11
+modDate: 2026-12-04
 author: "Jun Yang"
 category: "GitHub Actions"
-tags: ["GitHub Actions", "GitPagesKit", "Implementation"]
+articleType: "tutorial"
+tags: ["GitHub Actions", "GitPagesKit"]
 draft: false
 seoTitle: "Workflow Permissions for GitHub Pages Deployments"
-seoDescription: "Workflow Permissions for GitHub Pages Deployments with practical steps, checks, and publishing notes for GitPagesKit readers."
+seoDescription: "Which scopes the deploy action needs, why id-token matters, and how to keep a static build from holding write access."
 ---
 
-Workflow Permissions for GitHub Pages Deployments matters only when its result can be checked. This guide narrows the task to one reproducible outcome and records the exact repository output used on GitPagesKit.
+A Pages deployment needs three permission scopes, and omitting one produces an error message that does not mention Pages. That is the practical reason to understand the block rather than copy it.
 
-## Define the expected result
+This tutorial covers the three scopes, the OIDC mechanism behind the third, and the pattern that keeps a build job from holding write access it does not need.
 
-For Workflow Permissions for GitHub Pages Deployments, the acceptance criteria were written before editing: the production build must complete, the public route /blog/github-pages-permissions/ must remain stable, and the generated artifact must agree with the GitHub Actions inventory.
+## Prerequisites
 
-That distinction matters here: Workflow Permissions for GitHub Pages Deployments records an observed repository result, not a universal promise. Different accounts, browsers, networks, vaults, or hosting plans can produce a different github actions outcome.
+- A repository with a Pages workflow
+- Permission to edit workflow files
+- Node 20 or newer
 
-## Implementation
+## The three scopes
 
-Work from a clean branch and inspect the existing configuration before editing. Keep the change limited to workflow permissions for github pages deployments, preserve a rollback point, and avoid mixing unrelated optimization or taxonomy work into the same release.
-
-Run the following evidence command from the repository root:
-
-```bash
-git log -5 --oneline
+```yaml
+permissions:
+  contents: read
+  pages: write
+  id-token: write
 ```
 
-<figure class="evidence-figure"><img src="/images/evidence/github-pages-permissions/evidence.png" alt="Recorded repository result for Workflow Permissions for GitHub Pages Deployments"><figcaption>Actual GitPagesKit repository command and output captured on 2026-06-11. Local paths are redacted before publication.</figcaption></figure>
+`contents: read` allows the checkout action to read the repository. Without it, checkout fails with a permission error that is clear about the cause.
 
-The source command and raw result for github-pages-permissions are stored beside its image. Keeping all three artifacts together makes this specific check repeatable after the site changes.
+`pages: write` allows the deploy action to publish to Pages. Without it, the deploy step fails with a message about being unable to create a deployment, which does not say "you are missing pages: write."
 
-## What the case demonstrated
+`id-token: write` allows the workflow to request an OpenID Connect token. That token is how the deploy authenticates to GitHub's Pages service without a stored secret. Without it, the deploy fails at the same step with a different message about authentication.
 
-The Workflow Permissions for GitHub Pages Deployments case was evaluated against generated output rather than a dashboard label. Its recorded files and routes give readers a concrete github actions baseline to compare with their own setup.
+## Why OIDC instead of a secret
 
-For Workflow Permissions for GitHub Pages Deployments, a successful save or build was not treated as completion. The final check targeted the public-facing artifact so a wrong path, stale page, missing asset, or unsupported github actions claim could still be caught.
+Older deployment patterns stored a personal access token in repository secrets. That token had broad scope, long life, and had to be rotated manually.
 
-## Practical sequence
+OIDC replaces it with a token minted per workflow run, valid for minutes, and scoped to the workflow's identity. Nothing is stored, so there is nothing to leak or rotate.
 
-1. Record the current behavior and the intended workflow permissions for github pages deployments outcome.
-2. Make one focused configuration or content change.
-3. Run `git log -5 --oneline` and save the relevant output.
-4. Inspect the generated or public artifact at the exact expected URL.
-5. Revert or correct the change if the same check does not improve.
+That is why `id-token: write` exists and why it is a separate scope from `pages: write`. The first authorises minting the token; the second authorises the action the token performs.
 
-Use [the related implementation guide](/blog/github-pages-old-content/) for the nearest setup dependency and [the verification guide](/blog/deploy-vite-github-pages/) for the next diagnostic step.
+## Set the minimum at the workflow level
+
+A `permissions` block at the top of the workflow applies to every job unless a job overrides it.
+
+```yaml
+permissions:
+  contents: read
+```
+
+Then widen only where needed:
+
+```yaml
+jobs:
+  build:
+    permissions:
+      contents: read
+  deploy:
+    permissions:
+      pages: write
+      id-token: write
+```
+
+That structure means the build job — which runs `npm ci` and executes whatever the dependency tree contains — cannot write to the repository or deploy anything. Only the deploy job, which runs a first-party action, holds the publishing scope.
+
+## Avoid `write-all`
+
+`permissions: write-all` appears in many copied workflows because it always works. It also grants the workflow the ability to modify code, issues, releases, and packages in order to publish a static file.
+
+The risk is not theoretical: a compromised transitive dependency runs inside the build job with whatever the job's token allows. Reducing that to read-only costs one line.
+
+## Record the scopes in the workflow comment
+
+A `permissions` block with no explanation invites someone to simplify it. One comment line naming what each scope authorises prevents that.
+
+## Understand what the deploy action actually does
+
+`actions/deploy-pages` does not copy files to a server. It asks GitHub's Pages service to publish the artifact uploaded earlier in the run, authenticating with the OIDC token.
+
+That is why the artifact must be uploaded in the same run, and why a deploy job that runs without a preceding build has nothing to publish. It is also why the deploy job does not check out the repository: it does not need the source, only the artifact.
+
+Knowing that explains a failure that otherwise looks strange: a deploy step that fails with "artifact not found" when the build clearly ran. The artifact is scoped to the run, and a re-run of only the deploy job has no artifact from the earlier attempt.
+
+## Check what the default token already has
+
+Repository settings can set a default permission level for `GITHUB_TOKEN`. If the default is read-write, a workflow without a `permissions` block inherits it.
+
+```bash
+gh api repos/{owner}/{repo}/actions/permissions/workflow
+```
+
+The response includes `default_workflow_permissions`. Setting it to `read` at the organisation level and widening per workflow is the pattern that scales, because a new workflow starts restricted rather than permissive.
+
+## Debug the permission failure specifically
+
+When the deploy step fails, the message distinguishes the three cases imperfectly. Two checks narrow it.
+
+```bash
+gh run view <run-id> --log-failed | grep -iE "permission|token|pages"
+```
+
+A message about creating a deployment points at `pages: write`. A message about authentication or OIDC points at `id-token: write`. A message about checkout points at `contents: read`.
+
+If the log is ambiguous, temporarily grant `pages: write` and `id-token: write` together and confirm the deploy succeeds. Then remove one at a time to identify which was missing. That is faster than reading the action's source.
+
+## Do not grant write access to pull request workflows
+
+A workflow triggered by `pull_request` from a fork runs with a read-only token by default, and that is deliberate. Granting write access to such a workflow allows a fork to publish to your Pages site.
+
+Preview deployments for pull requests need a different target — a separate project, a comment with a build artifact, or no deployment at all.
+
+<figure class="evidence-figure"><img src="/images/evidence/github-pages-permissions/evidence.png" alt="Workflow run output showing permission configuration for a Pages deployment"><figcaption>Recorded workflow for this site. The build job runs with read-only access and the deploy job holds the publishing scopes, so a compromised dependency cannot modify the repository.</figcaption></figure>
 
 ## Verification
 
-Repeat the github-pages-permissions evidence command and require a successful exit. Inspect the named output directly, then confirm its links, production-origin metadata, evidence asset, sitemap entry, and RSS entry agree with the intended Workflow Permissions for GitHub Pages Deployments result.
+Confirm the configuration by breaking it deliberately. Remove `pages: write` and confirm the deploy step fails. Remove `id-token: write` and confirm the failure message differs. Restore both and confirm the deploy succeeds.
 
-After deploying /blog/github-pages-permissions/, verify the public response as a separate step. The local evidence proves this repository state only; it cannot establish remote DNS, cache, certificate, field-data, or account state for Workflow Permissions for GitHub Pages Deployments.
+Then confirm the build job cannot write: add a step that attempts a `git push` in the build job and observe it fail. That is the property the split exists to guarantee.
 
 ## Limitations and recommendation
 
-Workflow Permissions for GitHub Pages Deployments is scoped to the versions and repository state captured for /blog/github-pages-permissions/. Future interface, quota, policy, dependency, or network changes may require a different github actions procedure.
+Permissions control what a workflow can do with the repository and Pages. They do not control what a dependency does at runtime — a script executed during `npm ci` runs with the runner's network access regardless of token scope.
 
-My recommendation for Workflow Permissions for GitHub Pages Deployments is to automate the objective check while keeping the release decision human. Preserve /blog/github-pages-permissions/, prefer direct evidence, and merge the page later if it no longer supports a distinct github actions outcome.
+The recommendation is to set `contents: read` at the workflow level, widen only in the deploy job, and avoid `write-all`. Three scopes in two jobs is enough for a static deployment and it removes a class of risk that costs nothing to avoid.
+
+Continue with [the Actions workflow explained](/blog/github-pages-actions-workflow/) and [debugging a failed workflow](/blog/github-pages-failed-workflow/).

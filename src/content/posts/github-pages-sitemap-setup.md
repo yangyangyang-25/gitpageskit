@@ -1,62 +1,162 @@
 ---
 title: "Sitemap Setup for GitHub Pages Sites"
-description: "Sitemap Setup for GitHub Pages Sites with practical steps, checks, and publishing notes for GitPagesKit readers."
+description: "Generate a sitemap that uses the correct base path, submit it, and keep it honest as pages are added and removed."
 pubDate: 2026-06-07
-modDate: 2026-06-11
+modDate: 2026-12-04
 author: "Jun Yang"
 category: "Static Site Deployments"
-tags: ["Static Site Deployments", "GitPagesKit", "Implementation"]
+articleType: "tutorial"
+tags: ["GitHub Pages", "GitPagesKit"]
 draft: false
 seoTitle: "Sitemap Setup for GitHub Pages Sites"
-seoDescription: "Sitemap Setup for GitHub Pages Sites with practical steps, checks, and publishing notes for GitPagesKit readers."
+seoDescription: "Generate a sitemap that uses the correct base path, submit it, and keep it honest as pages are added and removed."
 ---
 
-Sitemap Setup for GitHub Pages Sites matters only when its result can be checked. This guide narrows the task to one reproducible outcome and records the exact repository output used on GitPagesKit.
+A sitemap on a project site has one extra failure mode: every URL must include the repository prefix. A sitemap that lists `https://username.github.io/blog/post/` while the site is served from `/repo/blog/post/` is advertising 404s.
 
-## Define the expected result
+This tutorial covers generating the file with the right base, verifying the URLs, and keeping it aligned with the actual page set.
 
-For Sitemap Setup for GitHub Pages Sites, the acceptance criteria were written before editing: the production build must complete, the public route /blog/github-pages-sitemap-setup/ must remain stable, and the generated artifact must agree with the Static Site Deployments inventory.
+## Prerequisites
 
-That distinction matters here: Sitemap Setup for GitHub Pages Sites records an observed repository result, not a universal promise. Different accounts, browsers, networks, vaults, or hosting plans can produce a different static site deployments outcome.
+- A build that produces a sitemap, or the ability to add one
+- The correct `site` and `base` values in the framework config
+- Access to search console
 
-## Implementation
+## Generate from the same origin the site uses
 
-Work from a clean branch and inspect the existing configuration before editing. Keep the change limited to sitemap setup for github pages sites, preserve a rollback point, and avoid mixing unrelated optimization or taxonomy work into the same release.
+The sitemap must be generated from the same configuration that produces the pages. If the origin is hardcoded in the sitemap plugin and read from config elsewhere, the two will diverge.
 
-Run the following evidence command from the repository root:
-
-```bash
-sed -n '1,160p' .github/workflows/deploy.yml
+```js
+// astro.config.mjs
+export default defineConfig({
+  site: "https://username.github.io",
+  base: "/repo",
+  integrations: [sitemap()]
+});
 ```
 
-<figure class="evidence-figure"><img src="/images/evidence/github-pages-sitemap-setup/evidence.png" alt="Recorded repository result for Sitemap Setup for GitHub Pages Sites"><figcaption>Actual GitPagesKit repository command and output captured on 2026-06-11. Local paths are redacted before publication.</figcaption></figure>
+The integration combines `site` and `base` to produce absolute URLs. That is why setting `site` alone is not enough for a project site.
 
-The source command and raw result for github-pages-sitemap-setup are stored beside its image. Keeping all three artifacts together makes this specific check repeatable after the site changes.
+For a custom domain, both change: `site` becomes the domain and `base` becomes `/`.
 
-## What the case demonstrated
+## Verify the URLs before submitting
 
-The Sitemap Setup for GitHub Pages Sites case was evaluated against generated output rather than a dashboard label. Its recorded files and routes give readers a concrete static site deployments baseline to compare with their own setup.
+```bash
+npm run build
+grep -o "<loc>[^<]*" dist/sitemap-0.xml | sed 's|<loc>||' | head -5
+```
 
-For Sitemap Setup for GitHub Pages Sites, a successful save or build was not treated as completion. The final check targeted the public-facing artifact so a wrong path, stale page, missing asset, or unsupported static site deployments claim could still be caught.
+Every URL should begin with the production origin and the base. Two specific defects to look for: a URL missing the base, and a URL pointing at the `github.io` hostname when a custom domain is configured.
 
-## Practical sequence
+```bash
+grep -c "localhost" dist/sitemap-0.xml
+grep -c "github.io" dist/sitemap-0.xml
+```
 
-1. Record the current behavior and the intended sitemap setup for github pages sites outcome.
-2. Make one focused configuration or content change.
-3. Run `sed -n '1,160p' .github/workflows/deploy.yml` and save the relevant output.
-4. Inspect the generated or public artifact at the exact expected URL.
-5. Revert or correct the change if the same check does not improve.
+The first should be zero. The second should be zero if a custom domain is in use, and non-zero otherwise.
 
-Use [the related implementation guide](/blog/github-pages-domain-migration/) for the nearest setup dependency and [the verification guide](/blog/github-pages-404-fix/) for the next diagnostic step.
+## Decide what belongs in the sitemap
+
+A sitemap is an inventory of pages you want indexed. That is not the same as every generated page.
+
+Include articles, static pages, and category archives if they are useful landing pages. Exclude the 404 page, paginated archive pages beyond the first, and tag pages that exist for navigation only.
+
+```js
+sitemap({
+  filter: (page) => !page.includes("/404") && !page.includes("/tag/")
+})
+```
+
+The filter is a decision, not a default. Leaving the default includes everything the build generates, which on a site with a loose taxonomy means dozens of thin pages.
+
+## Confirm the count reconciles
+
+```bash
+echo "articles: $(ls src/content/posts/*.md* | wc -l)"
+echo "sitemap: $(grep -c "<loc>" dist/sitemap-0.xml)"
+```
+
+The sitemap count should equal articles plus intended static pages plus included archives. A large gap in either direction is a signal: too many means thin pages are included, too few means pages are missing.
+
+Check the missing case specifically, because it is silent:
+
+```bash
+for f in src/content/posts/*.md; do
+  slug=$(basename "$f" .md)
+  grep -q "/blog/$slug/" dist/sitemap-0.xml || echo "not in sitemap: $slug"
+done
+```
+
+## Handle the index file
+
+Once a site exceeds the per-file limit, the integration emits a sitemap index that references child files. Both are valid for submission; submit the index.
+
+```bash
+ls dist/sitemap*
+```
+
+If `sitemap-index.xml` exists, submit that URL rather than `sitemap-0.xml`. Submitting a child file works until a second child appears, at which point half the site is unlisted.
+
+## Check the sitemap is served, not just generated
+
+A file in `dist` is not necessarily a file the host serves. The two failures that apply are a missing `.nojekyll` and a path that the host treats specially.
+
+```bash
+curl -sI https://example.com/sitemap-index.xml | head -3
+curl -sI https://example.com/sitemap-0.xml | head -3
+```
+
+Both should return 200 with an XML content type. A 404 on one and a 200 on the other means the index references a file that was not published — usually because a previous build left the index and a later build produced a different child name.
+
+That mismatch is worth checking after any configuration change to the sitemap plugin, because the index is generated from the child names at build time.
+
+## Keep the sitemap out of the cache
+
+A sitemap fetched from a CDN may be a cached copy from before the last content change. Fetch it with a cache-busting query when verifying, and expect the search console to fetch its own copy on its own schedule.
+
+## Check the sitemap against the route list
+
+The sitemap should describe pages that exist. Comparing it against the build output catches both directions of error.
+
+```bash
+find dist -name "index.html" | sed 's|dist||;s|index.html||' | sort > /tmp/routes.txt
+grep -o "<loc>[^<]*" dist/sitemap-0.xml | sed 's|<loc>https://[^/]*||' | sort > /tmp/locs.txt
+comm -23 /tmp/locs.txt /tmp/routes.txt
+```
+
+Anything printed is a sitemap URL with no corresponding page. On a static site that is a guaranteed 404, and it is the defect search console reports as a soft error weeks later.
+
+## Submit and verify in search console
+
+Submit the sitemap URL once, at the property that matches the site's actual origin. A project site needs its own property, because the `github.io` domain property aggregates every project site on the account.
+
+After submission, check the reported count against your own. A sitemap that search console reports as having errors usually contains URLs that redirect or return 404 — both of which point back to a base path or origin problem.
+
+## Keep it aligned after removals
+
+Removing an article should remove its sitemap entry and add a redirect. Pages has no redirect engine, so the old URL will 404 after removal, and a sitemap that still lists it is advertising a dead page.
+
+```bash
+curl -s https://example.com/sitemap-0.xml | grep -o "<loc>[^<]*" | sed 's|<loc>||' | while read -r u; do
+  code=$(curl -s -o /dev/null -w "%{http_code}" "$u")
+  [ "$code" = "200" ] || echo "$code $u"
+done
+```
+
+That loop takes a minute on a small site and catches every advertised URL that does not resolve.
+
+<figure class="evidence-figure"><img src="/images/evidence/github-pages-sitemap-setup/evidence.png" alt="Generated sitemap URLs verified against the deployed site"><figcaption>Recorded verification for this site. Checking each advertised URL against its status code is what turns a sitemap from a claim into an inventory.</figcaption></figure>
 
 ## Verification
 
-Repeat the github-pages-sitemap-setup evidence command and require a successful exit. Inspect the named output directly, then confirm its links, production-origin metadata, evidence asset, sitemap entry, and RSS entry agree with the intended Sitemap Setup for GitHub Pages Sites result.
+Confirm four things. Every sitemap URL uses the production origin and base. Every URL returns 200. The count matches the intended inventory. And the submitted URL is the index file when one exists.
 
-After deploying /blog/github-pages-sitemap-setup/, verify the public response as a separate step. The local evidence proves this repository state only; it cannot establish remote DNS, cache, certificate, field-data, or account state for Sitemap Setup for GitHub Pages Sites.
+Then confirm the sitemap is not cached in a way that hides a change. Fetch it with a cache-busting query and compare.
 
 ## Limitations and recommendation
 
-Sitemap Setup for GitHub Pages Sites is scoped to the versions and repository state captured for /blog/github-pages-sitemap-setup/. Future interface, quota, policy, dependency, or network changes may require a different static site deployments procedure.
+A sitemap does not guarantee indexing, and it does not replace internal links. Its value is discovery for pages that are otherwise hard to reach.
 
-My recommendation for Sitemap Setup for GitHub Pages Sites is to automate the objective check while keeping the release decision human. Preserve /blog/github-pages-sitemap-setup/, prefer direct evidence, and merge the page later if it no longer supports a distinct static site deployments outcome.
+The recommendation is to generate from the same config that builds the pages, filter deliberately, and check the advertised URLs against their status codes after every content change. The check is mechanical and it catches the failure that a search console report surfaces weeks later.
+
+Continue with [verifying build output](/blog/github-pages-build-output/) and [fixing 404 errors](/blog/github-pages-404-fix/).

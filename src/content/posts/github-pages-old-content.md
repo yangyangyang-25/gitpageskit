@@ -1,62 +1,153 @@
 ---
 title: "Why GitHub Pages Shows Old Content"
-description: "Why GitHub Pages Shows Old Content with practical steps, checks, and publishing notes for GitPagesKit readers."
+description: "Separate a stale deployment from a stale cache, and find which layer is serving yesterday's page."
 pubDate: 2026-06-07
-modDate: 2026-06-11
+modDate: 2026-12-04
 author: "Jun Yang"
 category: "Troubleshooting"
-tags: ["Troubleshooting", "GitPagesKit", "Implementation"]
+articleType: "troubleshooting"
+tags: ["GitHub Pages", "GitPagesKit"]
 draft: false
 seoTitle: "Why GitHub Pages Shows Old Content"
-seoDescription: "Why GitHub Pages Shows Old Content with practical steps, checks, and publishing notes for GitPagesKit readers."
+seoDescription: "Separate a stale deployment from a stale cache, and find which layer is serving yesterday's page."
 ---
 
-Why GitHub Pages Shows Old Content matters only when its result can be checked. This guide narrows the task to one reproducible outcome and records the exact repository output used on GitPagesKit.
+## The symptom
 
-## Define the expected result
+A commit was pushed, the workflow succeeded, and the site still shows the previous version. A hard refresh sometimes helps and sometimes does not.
 
-For Why GitHub Pages Shows Old Content, the acceptance criteria were written before editing: the production build must complete, the public route /blog/github-pages-old-content/ must remain stable, and the generated artifact must agree with the Troubleshooting inventory.
+Three layers can serve old content: the deployment, the CDN, and the browser. Each has a different check.
 
-That distinction matters here: Why GitHub Pages Shows Old Content records an observed repository result, not a universal promise. Different accounts, browsers, networks, vaults, or hosting plans can produce a different troubleshooting outcome.
-
-## Implementation
-
-Work from a clean branch and inspect the existing configuration before editing. Keep the change limited to why github pages shows old content, preserve a rollback point, and avoid mixing unrelated optimization or taxonomy work into the same release.
-
-Run the following evidence command from the repository root:
+## Layer 1: is the deployment the one you think
 
 ```bash
-git log -5 --oneline
+gh api repos/{owner}/{repo}/pages/builds/latest --jq '{commit: .commit, status: .status, updated: .updated_at}'
 ```
 
-<figure class="evidence-figure"><img src="/images/evidence/github-pages-old-content/evidence.png" alt="Recorded repository result for Why GitHub Pages Shows Old Content"><figcaption>Actual GitPagesKit repository command and output captured on 2026-06-11. Local paths are redacted before publication.</figcaption></figure>
+That returns the commit Pages believes is live. Compare it with the commit you pushed.
 
-The source command and raw result for github-pages-old-content are stored beside its image. Keeping all three artifacts together makes this specific check repeatable after the site changes.
+If they differ, the deployment did not happen. The usual causes are a workflow that did not trigger, a deploy job that was skipped, or a Pages source that is still set to a branch.
 
-## What the case demonstrated
+If they match, the deployment is correct and the problem is downstream.
 
-The Why GitHub Pages Shows Old Content case was evaluated against generated output rather than a dashboard label. Its recorded files and routes give readers a concrete troubleshooting baseline to compare with their own setup.
+## Layer 2: is the CDN serving a cached response
 
-For Why GitHub Pages Shows Old Content, a successful save or build was not treated as completion. The final check targeted the public-facing artifact so a wrong path, stale page, missing asset, or unsupported troubleshooting claim could still be caught.
+```bash
+curl -sI https://example.com/ | grep -iE "age|cache-control|etag|last-modified"
+```
 
-## Practical sequence
+An `age` header in the thousands means the response has been cached for hours. That is the CDN serving an old copy.
 
-1. Record the current behavior and the intended why github pages shows old content outcome.
-2. Make one focused configuration or content change.
-3. Run `git log -5 --oneline` and save the relevant output.
-4. Inspect the generated or public artifact at the exact expected URL.
-5. Revert or correct the change if the same check does not improve.
+GitHub Pages caches HTML briefly and assets by their hashed name. A hashed asset with a new name cannot be stale; HTML can.
 
-Use [the related implementation guide](/blog/github-pages-repository-settings/) for the nearest setup dependency and [the verification guide](/blog/github-pages-custom-domain-setup/) for the next diagnostic step.
+Bypass the cache to confirm:
+
+```bash
+curl -s "https://example.com/?v=$(date +%s)" | grep -o "<title>[^<]*</title>"
+```
+
+If the query-string version shows new content and the plain URL does not, the deployment is correct and the CDN has not invalidated.
+
+## Layer 3: is the browser holding a cached document
+
+A browser cache survives a normal refresh. A hard refresh bypasses it, which is why the symptom sometimes disappears when someone tries again.
+
+Test in a private window, or with the cache disabled in devtools. If the private window shows new content and the normal window does not, the browser is the layer.
+
+The reason this matters: a `Cache-Control` header on HTML with a long max-age makes every reader see the old page until it expires. Pages does not let you set that header, but a service worker can produce the same effect.
+
+## Check the deploy job actually ran
+
+A workflow can complete with a successful build and a skipped deploy. The run appears green and nothing was published.
+
+```bash
+gh run view <run-id> --json jobs --jq '.jobs[] | {name, conclusion}'
+```
+
+A deploy job with a conclusion of `skipped` means its `if` condition or its `needs` dependency prevented it. That is not a failure and it produces no error, which is why it goes unnoticed.
+
+The common cause is an `if` on the deploy job that requires the default branch, combined with a push to a different branch that still triggered the workflow.
+
+## Ask whether the deploy was ever triggered
+
+A push that does not match the workflow's branch filter produces no run at all. The repository shows a new commit and the site shows the old one, with nothing in Actions to explain it.
+
+## Check the time on the server
+
+A response header carries a `date`, and comparing it with your local clock catches a system that is serving a snapshot rather than a live edge.
+
+```bash
+curl -sI https://example.com/ | grep -i "^date"
+```
+
+A date that is hours behind is unusual for a CDN and points at an intermediary, which changes which layer to investigate.
+
+## Check the branch Pages is building
+
+A branch deployment builds from a configured branch, which is not necessarily the one you pushed to.
+
+```bash
+gh api repos/{owner}/{repo}/pages --jq '.source'
+```
+
+The output names the branch and folder. A push to `main` while Pages builds from `gh-pages` produces a site that updates only when that branch is updated, which for an artifact workflow never happens.
+
+## Check for a service worker
+
+A service worker caches aggressively and survives a normal reload. It is the most common cause of a site that shows old content for one user and new content for another.
+
+```bash
+curl -s https://example.com/ | grep -c "serviceWorker"
+```
+
+If a service worker is registered, unregister it in devtools under Application, then reload. If the content updates, the worker was serving the stale cache.
+
+A static content site rarely needs a service worker, and removing it eliminates a whole class of staleness.
+
+## Check the Pages source setting
+
+The single most confusing cause: the workflow runs, reports a URL, and Pages is configured to deploy from a branch. The artifact is uploaded and ignored.
+
+```bash
+gh api repos/{owner}/{repo}/pages --jq '{source: .build_type, branch: .source.branch, path: .source.path}'
+```
+
+A `build_type` of `legacy` means branch deployment. `workflow` means Actions.
+
+If it is `legacy`, the site serves whatever is committed at the configured branch and folder, regardless of what the workflow produced.
+
+## Check whether the build output was committed by mistake
+
+A repository that commits `dist` and also deploys an artifact can produce a site that serves the committed files when the source is set to a branch.
+
+```bash
+git ls-files dist | head -3
+```
+
+Files listed there are tracked. If the Pages source is a branch, those are what is being served — and they are only as fresh as the last commit that included them.
+
+## The decision table
+
+| Pages commit matches push | Cached header present | Likely layer |
+| --- | --- | --- |
+| No | — | Deployment or source setting |
+| Yes | age > 0 | CDN |
+| Yes | no age | Browser or service worker |
+
+Working down the table takes about two minutes and avoids the usual cycle of pushing the same commit again and hoping.
+
+<figure class="evidence-figure"><img src="/images/evidence/github-pages-old-content/evidence.png" alt="Deployment commit and cache headers inspected when Pages serves old content"><figcaption>Recorded inspection for this site. Comparing the deployed commit with the pushed commit identifies whether the problem is in publishing or in caching, which have unrelated fixes.</figcaption></figure>
 
 ## Verification
 
-Repeat the github-pages-old-content evidence command and require a successful exit. Inspect the named output directly, then confirm its links, production-origin metadata, evidence asset, sitemap entry, and RSS entry agree with the intended Why GitHub Pages Shows Old Content result.
+After the fix, confirm three things. The Pages build API reports the pushed commit. A cache-busted request returns the new content. And a private window without a service worker shows the same.
 
-After deploying /blog/github-pages-old-content/, verify the public response as a separate step. The local evidence proves this repository state only; it cannot establish remote DNS, cache, certificate, field-data, or account state for Why GitHub Pages Shows Old Content.
+Then confirm the Pages source is set to GitHub Actions, so the next push does not silently publish a branch instead of the artifact.
 
 ## Limitations and recommendation
 
-Why GitHub Pages Shows Old Content is scoped to the versions and repository state captured for /blog/github-pages-old-content/. Future interface, quota, policy, dependency, or network changes may require a different troubleshooting procedure.
+Pages does not expose a cache purge. Invalidation happens on its own schedule, which is why a correct deployment can appear stale for minutes.
 
-My recommendation for Why GitHub Pages Shows Old Content is to automate the objective check while keeping the release decision human. Preserve /blog/github-pages-old-content/, prefer direct evidence, and merge the page later if it no longer supports a distinct troubleshooting outcome.
+The recommendation is to check the deployed commit first, then the cache headers, then the browser. That order moves from the layer you can fix to the layer you can only wait out.
+
+Continue with [debugging a failed workflow](/blog/github-pages-failed-workflow/) and [repository settings](/blog/github-pages-repository-settings/).

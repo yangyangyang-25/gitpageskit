@@ -10,6 +10,7 @@ const posts = defineCollection({
     modDate: z.coerce.date().optional(),
     author: z.string().min(2),
     category: z.enum(siteConfig.categories),
+    articleType: z.enum(["pillar", "tutorial", "troubleshooting"]),
     tags: z.array(z.string().min(2)).min(1),
     draft: z.boolean().default(false),
     image: z.string().optional(),

@@ -1,62 +1,127 @@
 ---
 title: "GitHub Pages Repository Settings Checklist"
-description: "GitHub Pages Repository Settings Checklist with practical steps, checks, and publishing notes for GitPagesKit readers."
+description: "The six repository settings that determine what Pages serves, and how each one fails when it is wrong."
 pubDate: 2026-06-07
-modDate: 2026-06-11
+modDate: 2026-12-04
 author: "Jun Yang"
 category: "GitHub Pages Basics"
-tags: ["GitHub Pages Basics", "GitPagesKit", "Implementation"]
+articleType: "tutorial"
+tags: ["GitHub Pages", "GitPagesKit"]
 draft: false
 seoTitle: "GitHub Pages Repository Settings Checklist"
-seoDescription: "GitHub Pages Repository Settings Checklist with practical steps, checks, and publishing notes for GitPagesKit readers."
+seoDescription: "The six repository settings that determine what Pages serves, and how each one fails when it is wrong."
 ---
 
-GitHub Pages Repository Settings Checklist matters only when its result can be checked. This guide narrows the task to one reproducible outcome and records the exact repository output used on GitPagesKit.
+Pages behaviour is decided by six settings spread across two screens. Four of them produce a site that looks broken while everything else is correct, and the error messages point elsewhere.
 
-## Define the expected result
+This checklist covers each setting, what it controls, and the symptom of getting it wrong.
 
-For GitHub Pages Repository Settings Checklist, the acceptance criteria were written before editing: the production build must complete, the public route /blog/github-pages-repository-settings/ must remain stable, and the generated artifact must agree with the GitHub Pages Basics inventory.
+## Prerequisites
 
-That distinction matters here: GitHub Pages Repository Settings Checklist records an observed repository result, not a universal promise. Different accounts, browsers, networks, vaults, or hosting plans can produce a different github pages basics outcome.
+- Admin access to the repository
+- A site that builds locally
+- Five minutes
 
-## Implementation
+## Setting 1: the Pages source
 
-Work from a clean branch and inspect the existing configuration before editing. Keep the change limited to github pages repository settings checklist, preserve a rollback point, and avoid mixing unrelated optimization or taxonomy work into the same release.
+Settings, Pages, Build and deployment, Source. Two options: deploy from a branch, or GitHub Actions.
 
-Run the following evidence command from the repository root:
+A generated site needs Actions. With a branch source, Pages publishes whatever is committed at that path, which is either source files or a build output that someone has to maintain by hand.
+
+The symptom of a wrong source is specific: the workflow runs, the deploy step reports a URL, and the site shows old content or a README. Nothing in the run indicates a problem.
+
+## Setting 2: the branch and folder (only if the source is a branch)
+
+If the source is a branch, two more fields appear: which branch and which folder (`/` or `/docs`).
+
+A branch source with the wrong folder publishes nothing or publishes the repository root, which for a source repository means the README becomes the homepage.
+
+That is the second-most-common first-deploy experience after the base path problem, and it is fixed by one dropdown.
+
+## Setting 3: the custom domain
+
+Settings, Pages, Custom domain. The value here is written into a `CNAME` file in the published output.
+
+An empty field means the site is served at the `github.io` hostname. A value means the site is served at that domain and the `github.io` hostname redirects to it.
+
+The failure mode: a domain that no longer resolves keeps the association, so the site is unreachable at both hostnames. Clearing the field restores the `github.io` URL immediately, which makes it a useful first step in a diagnosis.
+
+## Setting 4: HTTPS enforcement
+
+Settings, Pages, Enforce HTTPS. A checkbox that only becomes available after a certificate exists.
+
+Ticking it before the certificate is issued produces a browser warning for every visitor. Unticking it serves the site over HTTP, which is a downgrade but reachable.
+
+The check before ticking:
 
 ```bash
-find dist -maxdepth 3 -type f | sort | head -30
+echo | openssl s_client -connect example.com:443 -servername example.com 2>/dev/null | openssl x509 -noout -subject
 ```
 
-<figure class="evidence-figure"><img src="/images/evidence/github-pages-repository-settings/evidence.png" alt="Recorded repository result for GitHub Pages Repository Settings Checklist"><figcaption>Actual GitPagesKit repository command and output captured on 2026-06-11. Local paths are redacted before publication.</figcaption></figure>
+A subject naming the domain means the certificate exists. A subject naming `*.github.io` means it does not yet.
 
-The source command and raw result for github-pages-repository-settings are stored beside its image. Keeping all three artifacts together makes this specific check repeatable after the site changes.
+## Setting 5: Actions workflow permissions
 
-## What the case demonstrated
+Settings, Actions, General, Workflow permissions. Two options: read and write, or read repository contents only.
 
-The GitHub Pages Repository Settings Checklist case was evaluated against generated output rather than a dashboard label. Its recorded files and routes give readers a concrete github pages basics baseline to compare with their own setup.
+The default is often read and write, which means a workflow without a `permissions` block inherits broad access. Setting it to read-only and widening per workflow is the safer configuration.
 
-For GitHub Pages Repository Settings Checklist, a successful save or build was not treated as completion. The final check targeted the public-facing artifact so a wrong path, stale page, missing asset, or unsupported github pages basics claim could still be caught.
+```bash
+gh api repos/{owner}/{repo}/actions/permissions/workflow
+```
 
-## Practical sequence
+The response shows the current default. Changing it at the organisation level applies to new repositories, which is the version that scales.
 
-1. Record the current behavior and the intended github pages repository settings checklist outcome.
-2. Make one focused configuration or content change.
-3. Run `find dist -maxdepth 3 -type f | sort | head -30` and save the relevant output.
-4. Inspect the generated or public artifact at the exact expected URL.
-5. Revert or correct the change if the same check does not improve.
+## Setting 6: the default branch
 
-Use [the related implementation guide](/blog/github-pages-build-output/) for the nearest setup dependency and [the verification guide](/blog/github-pages-https-certificate/) for the next diagnostic step.
+Settings, General, Default branch. Pages builds from the default branch for a branch source, and the workflow triggers on it.
+
+A repository whose default branch is `master` and whose workflow triggers on `main` deploys nothing, and the run list is simply empty. That is a confusing failure because there is no failed run to inspect.
+
+```bash
+gh repo view --json defaultBranchRef
+```
+
+Confirm the name matches what the workflow expects.
+
+## Check the Pages visibility setting
+
+A private repository's Pages site can be public or private depending on the plan. A private site requires authentication, which means a crawler and an anonymous visitor see a login page rather than content.
+
+That setting is easy to leave at a default that contradicts the site's purpose. Confirm it matches whether the site is meant to be public.
+
+## Check the environment protection rules
+
+Settings, Environments, `github-pages`. A protection rule on that environment requires approval before a deployment proceeds, which means a push produces a run that waits rather than one that fails.
+
+That is a legitimate configuration for a production site and a confusing one when nobody remembers setting it. A deployment that never completes and never errors is the symptom.
+
+The rule also explains why a deploy job with an `environment` block behaves differently from one without: the environment is what carries the protection.
+
+## The settings that do not exist
+
+Three things people look for in repository settings and will not find, because Pages does not support them.
+
+Response headers. There is no field for `Cache-Control`, `Content-Security-Policy`, or `Strict-Transport-Security`.
+
+Redirects. There is no redirects file or rule editor. A `_redirects` file is ignored, unlike on Cloudflare Pages.
+
+Build environment variables per deployment. Actions supplies environment variables; Pages itself has no build configuration beyond the source and the branch.
+
+Knowing these are absent prevents an hour of searching for a setting that was never there.
+
+<figure class="evidence-figure"><img src="/images/evidence/github-pages-repository-settings/evidence.png" alt="Repository Pages settings showing source, domain, and HTTPS configuration"><figcaption>Recorded settings for this site. The source and the custom domain are the two fields that determine what Pages serves and at which hostname; the rest are refinements.</figcaption></figure>
 
 ## Verification
 
-Repeat the github-pages-repository-settings evidence command and require a successful exit. Inspect the named output directly, then confirm its links, production-origin metadata, evidence asset, sitemap entry, and RSS entry agree with the intended GitHub Pages Repository Settings Checklist result.
+Confirm each setting against the site's behaviour. The source matches how the site is built. The branch and folder match the workflow. The custom domain field is empty or names a domain that resolves. HTTPS is enforced only if a certificate exists. The workflow permission default is read-only. And the default branch matches the workflow trigger.
 
-After deploying /blog/github-pages-repository-settings/, verify the public response as a separate step. The local evidence proves this repository state only; it cannot establish remote DNS, cache, certificate, field-data, or account state for GitHub Pages Repository Settings Checklist.
+Then confirm the site serves the latest commit. A green workflow with stale content means one of the six is wrong.
 
 ## Limitations and recommendation
 
-GitHub Pages Repository Settings Checklist is scoped to the versions and repository state captured for /blog/github-pages-repository-settings/. Future interface, quota, policy, dependency, or network changes may require a different github pages basics procedure.
+Settings are per repository and per environment. An organisation with twenty sites has twenty configurations, and they drift.
 
-My recommendation for GitHub Pages Repository Settings Checklist is to automate the objective check while keeping the release decision human. Preserve /blog/github-pages-repository-settings/, prefer direct evidence, and merge the page later if it no longer supports a distinct github pages basics outcome.
+The recommendation is to record the six values in the repository's README and to check them when a deployment behaves unexpectedly. Most Pages problems are a setting rather than a build, and the six above account for nearly all of them.
+
+Continue with [project site versus user site](/blog/github-pages-project-site/) and [debugging a failed workflow](/blog/github-pages-failed-workflow/).

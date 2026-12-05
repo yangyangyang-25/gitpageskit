@@ -1,62 +1,160 @@
 ---
 title: "Verify Build Output Before GitHub Pages Deploy"
-description: "Verify Build Output Before GitHub Pages Deploy with practical steps, checks, and publishing notes for GitPagesKit readers."
+description: "Check routes, asset paths, canonical tags, and file sizes in dist so a deployment never publishes a broken build."
 pubDate: 2026-06-07
-modDate: 2026-06-11
+modDate: 2026-12-04
 author: "Jun Yang"
 category: "Static Site Deployments"
-tags: ["Static Site Deployments", "GitPagesKit", "Implementation"]
+articleType: "tutorial"
+tags: ["GitHub Pages", "GitPagesKit"]
 draft: false
 seoTitle: "Verify Build Output Before GitHub Pages Deploy"
-seoDescription: "Verify Build Output Before GitHub Pages Deploy with practical steps, checks, and publishing notes for GitPagesKit readers."
+seoDescription: "Check routes, asset paths, canonical tags, and file sizes in dist so a deployment never publishes a broken build."
 ---
 
-Verify Build Output Before GitHub Pages Deploy matters only when its result can be checked. This guide narrows the task to one reproducible outcome and records the exact repository output used on GitPagesKit.
+A deploy publishes whatever is in the output directory. If that directory is missing a route, has root-relative assets, or contains a stale canonical, the deployment succeeds and the site is wrong.
 
-## Define the expected result
+Five checks on `dist` catch almost all of it, and they run in under a minute.
 
-For Verify Build Output Before GitHub Pages Deploy, the acceptance criteria were written before editing: the production build must complete, the public route /blog/github-pages-build-output/ must remain stable, and the generated artifact must agree with the Static Site Deployments inventory.
+## Prerequisites
 
-That distinction matters here: Verify Build Output Before GitHub Pages Deploy records an observed repository result, not a universal promise. Different accounts, browsers, networks, vaults, or hosting plans can produce a different static site deployments outcome.
+- A build that completes
+- A shell in the repository root
+- Knowledge of the intended base path
 
-## Implementation
-
-Work from a clean branch and inspect the existing configuration before editing. Keep the change limited to verify build output before github pages deploy, preserve a rollback point, and avoid mixing unrelated optimization or taxonomy work into the same release.
-
-Run the following evidence command from the repository root:
+## Check 1: the expected routes exist
 
 ```bash
-find dist -maxdepth 3 -type f | sort | head -30
+npm run build
+find dist -name "index.html" | sed 's|dist||;s|index.html||' | sort | head -20
 ```
 
-<figure class="evidence-figure"><img src="/images/evidence/github-pages-build-output/evidence.png" alt="Recorded repository result for Verify Build Output Before GitHub Pages Deploy"><figcaption>Actual GitPagesKit repository command and output captured on 2026-06-11. Local paths are redacted before publication.</figcaption></figure>
+Compare the list against what the site should publish. A missing article means a draft flag, a collection glob, or a `getStaticPaths` filter. A missing archive means a route file was not generated.
 
-The source command and raw result for github-pages-build-output are stored beside its image. Keeping all three artifacts together makes this specific check repeatable after the site changes.
+The check is a comparison, not a judgement: you need to know the expected count. For a content site that is published articles plus static pages plus intended archives.
 
-## What the case demonstrated
+```bash
+echo "routes: $(find dist -name 'index.html' | wc -l)"
+```
 
-The Verify Build Output Before GitHub Pages Deploy case was evaluated against generated output rather than a dashboard label. Its recorded files and routes give readers a concrete static site deployments baseline to compare with their own setup.
+## Check 2: every asset path carries the base
 
-For Verify Build Output Before GitHub Pages Deploy, a successful save or build was not treated as completion. The final check targeted the public-facing artifact so a wrong path, stale page, missing asset, or unsupported static site deployments claim could still be caught.
+This is the check that prevents the most visible failure.
 
-## Practical sequence
+```bash
+grep -o 'href="/[^"]*"' dist/index.html | head -5
+grep -o 'src="/[^"]*"' dist/index.html | head -5
+```
 
-1. Record the current behavior and the intended verify build output before github pages deploy outcome.
-2. Make one focused configuration or content change.
-3. Run `find dist -maxdepth 3 -type f | sort | head -30` and save the relevant output.
-4. Inspect the generated or public artifact at the exact expected URL.
-5. Revert or correct the change if the same check does not improve.
+For a project site served from `/repo/`, every path should begin with `/repo/`. A path that starts with `/_astro/` or `/assets/` will 404 in production.
 
-Use [the related implementation guide](/blog/github-pages-cloudflare-dns/) for the nearest setup dependency and [the verification guide](/blog/github-pages-permissions/) for the next diagnostic step.
+The same check applies to CSS-internal URLs, which is easy to miss:
+
+```bash
+grep -o 'url([^)]*)' dist/assets/*.css | head -5
+```
+
+A font referenced as `/fonts/inter.woff2` inside the stylesheet has the same problem as an asset in the HTML, and it is invisible until the page renders in the wrong typeface.
+
+## Check 3: the canonical matches the intended origin
+
+```bash
+grep -o 'rel="canonical" href="[^"]*"' dist/index.html | head -1
+grep -o 'rel="canonical" href="[^"]*"' dist/blog/*/index.html | head -3
+```
+
+Every canonical should use the production origin, including the base path for a project site. A canonical pointing at `localhost` or at the `github.io` hostname when a custom domain is configured is a defect that survives the deploy.
+
+```bash
+grep -rl "localhost" dist --include="*.html" | head
+```
+
+That command finding anything means the build read a development value. It is worth running on every build, because the value comes from an environment variable that CI may not set.
+
+## Check 4: the sitemap and feed match the route list
+
+```bash
+grep -c "<loc>" dist/sitemap-0.xml
+grep -o "<item>" dist/rss.xml | wc -l
+```
+
+Both should equal the published article count plus intended static pages. A sitemap that is much larger than the route list advertises URLs that will 404; a sitemap that is smaller omits pages that exist.
+
+For a project site, confirm the sitemap URLs include the base path:
+
+```bash
+grep -o "<loc>[^<]*" dist/sitemap-0.xml | head -3
+```
+
+## Check the HTML size before the asset size
+
+A page's HTML should be small. When it is not, the cause is usually inlined CSS, inline SVG icons, or a serialised data blob for a client-side feature.
+
+```bash
+find dist -name "index.html" -exec du -b {} + | sort -rn | head -5
+```
+
+Above roughly sixty kilobytes for an article page, something is being inlined that should be a separate cached file. That is a build configuration change and it usually recovers more bytes than any image optimization on the page.
+
+The check also catches a template that renders the full navigation, the full footer, and a full list of related posts on every page — which is legitimate, and worth knowing the cost of.
+
+## Check that no source file leaked into the output
+
+A build that copies a directory wholesale can publish files that were never meant to be public: a draft, a `README`, a `.env` file, or a source map.
+
+```bash
+find dist -name "*.map" -o -name ".env*" -o -name "*.md" | head
+```
+
+A source map in production is not a security problem by itself, but it publishes your source and adds bytes. A `.env` file in the output is a serious problem, because it contains whatever was in the file at build time.
+
+Add an exclusion to the build or to the artifact upload rather than relying on the directory being clean.
+
+## Check that internal links resolve inside the output
+
+A link audit against `dist` is exact on a static site, because a link resolves only if a file exists.
+
+```bash
+grep -rho 'href="/[^"#]*"' dist --include="*.html" | sed 's/href="//;s/"//' | sort -u | while read -r p; do
+  [ -f "dist${p%/}/index.html" ] || [ -f "dist$p" ] || echo "MISSING $p"
+done
+```
+
+Anything printed is a link to a page that will not exist after deployment. On Pages there is no server routing to hide it, so a missing file is a 404 for every reader who follows the link.
+
+## Check 5: the artifact size is plausible
+
+```bash
+du -sh dist
+find dist -type f -size +500k -exec ls -lh {} + | head
+```
+
+A single file above half a megabyte on a content site is usually an unoptimized image. The check is not about the Pages limit — 1 GB is generous — but about what the size says: a 400 MB artifact is a site that will be slow to load and slow to deploy.
+
+Recording the size each build makes a tenfold jump visible immediately.
+
+## Check 6: a 404 page exists and returns the right status
+
+```bash
+ls dist/404.html
+```
+
+GitHub Pages serves `404.html` for missing paths, with a 404 status. Without the file, visitors get GitHub's generic error page, which offers no navigation back into the site.
+
+Do not confuse this with a fallback that returns 200. A `404.html` is served with a 404 status by Pages; a client-side router that catches all paths returns 200 and produces soft 404s.
+
+<figure class="evidence-figure"><img src="/images/evidence/github-pages-build-output/evidence.png" alt="Build output directory listing generated routes and assets before deployment"><figcaption>Recorded build for this site. The output directory is what gets published, so every check here is a check on the deployed site rather than on the source that produced it.</figcaption></figure>
 
 ## Verification
 
-Repeat the github-pages-build-output evidence command and require a successful exit. Inspect the named output directly, then confirm its links, production-origin metadata, evidence asset, sitemap entry, and RSS entry agree with the intended Verify Build Output Before GitHub Pages Deploy result.
+Run all six checks and confirm each produces the expected result rather than an empty output you interpret as success.
 
-After deploying /blog/github-pages-build-output/, verify the public response as a separate step. The local evidence proves this repository state only; it cannot establish remote DNS, cache, certificate, field-data, or account state for Verify Build Output Before GitHub Pages Deploy.
+Then introduce one deliberate defect — rename a route directory, or change an asset path to the root — rebuild, and confirm the relevant check catches it. A check that has never failed is untested.
 
 ## Limitations and recommendation
 
-Verify Build Output Before GitHub Pages Deploy is scoped to the versions and repository state captured for /blog/github-pages-build-output/. Future interface, quota, policy, dependency, or network changes may require a different static site deployments procedure.
+These checks verify the build, not the host. A correct `dist` can still be deployed to the wrong branch, or served with a stale cache. Post-deploy verification is a separate step.
 
-My recommendation for Verify Build Output Before GitHub Pages Deploy is to automate the objective check while keeping the release decision human. Preserve /blog/github-pages-build-output/, prefer direct evidence, and merge the page later if it no longer supports a distinct static site deployments outcome.
+The recommendation is to script the six checks and run them before the artifact upload. They take seconds, they fail loudly, and each one corresponds to a failure that has actually reached production on some site.
+
+Continue with [the Actions build checklist](/blog/github-actions-static-site-build/) and [fixing 404 errors](/blog/github-pages-404-fix/).

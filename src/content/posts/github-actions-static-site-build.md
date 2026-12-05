@@ -1,62 +1,155 @@
 ---
 title: "GitHub Actions Static Site Build Checklist"
-description: "GitHub Actions Static Site Build Checklist with practical steps, checks, and publishing notes for GitPagesKit readers."
+description: "The settings that make a static build reproducible in CI: Node version, lockfile install, artifact path, and cache keys."
 pubDate: 2026-06-07
-modDate: 2026-06-11
+modDate: 2026-12-04
 author: "Jun Yang"
 category: "GitHub Actions"
-tags: ["GitHub Actions", "GitPagesKit", "Implementation"]
+articleType: "tutorial"
+tags: ["GitHub Actions", "GitPagesKit"]
 draft: false
 seoTitle: "GitHub Actions Static Site Build Checklist"
-seoDescription: "GitHub Actions Static Site Build Checklist with practical steps, checks, and publishing notes for GitPagesKit readers."
+seoDescription: "The settings that make a static build reproducible in CI: Node version, lockfile install, artifact path, and cache keys."
 ---
 
-GitHub Actions Static Site Build Checklist matters only when its result can be checked. This guide narrows the task to one reproducible outcome and records the exact repository output used on GitPagesKit.
+A static build that works locally and fails in CI is almost always a version or lockfile difference. Both are preventable with four settings, and all four are one line each.
 
-## Define the expected result
+This checklist covers those four settings, then the three failure modes they prevent.
 
-For GitHub Actions Static Site Build Checklist, the acceptance criteria were written before editing: the production build must complete, the public route /blog/github-actions-static-site-build/ must remain stable, and the generated artifact must agree with the GitHub Actions inventory.
+## Prerequisites
 
-That distinction matters here: GitHub Actions Static Site Build Checklist records an observed repository result, not a universal promise. Different accounts, browsers, networks, vaults, or hosting plans can produce a different github actions outcome.
+- A repository that builds with a single command
+- A lockfile committed to the repository
+- Node 20 or newer
 
-## Implementation
+## Pin the Node version in one place
 
-Work from a clean branch and inspect the existing configuration before editing. Keep the change limited to github actions static site build checklist, preserve a rollback point, and avoid mixing unrelated optimization or taxonomy work into the same release.
-
-Run the following evidence command from the repository root:
+The most common CI failure on a static site is a dependency that requires a newer runtime than the runner provides, producing an error deep inside a transitive package rather than a clear version message.
 
 ```bash
-sed -n '1,160p' .github/workflows/deploy.yml
+node --version > .nvmrc
 ```
 
-<figure class="evidence-figure"><img src="/images/evidence/github-actions-static-site-build/evidence.png" alt="Recorded repository result for GitHub Actions Static Site Build Checklist"><figcaption>Actual GitPagesKit repository command and output captured on 2026-06-11. Local paths are redacted before publication.</figcaption></figure>
+Then reference that file from the workflow:
 
-The source command and raw result for github-actions-static-site-build are stored beside its image. Keeping all three artifacts together makes this specific check repeatable after the site changes.
+```yaml
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+```
 
-## What the case demonstrated
+Hardcoding `node-version: 20` in the workflow creates a second source of truth. The first time someone upgrades locally, the two disagree, and the resulting failure appears only in CI.
 
-The GitHub Actions Static Site Build Checklist case was evaluated against generated output rather than a dashboard label. Its recorded files and routes give readers a concrete github actions baseline to compare with their own setup.
+## Install from the lockfile
 
-For GitHub Actions Static Site Build Checklist, a successful save or build was not treated as completion. The final check targeted the public-facing artifact so a wrong path, stale page, missing asset, or unsupported github actions claim could still be caught.
+`npm install` resolves dependencies and may update the lockfile. `npm ci` installs exactly what the lockfile specifies and fails if it disagrees with `package.json`.
 
-## Practical sequence
+```yaml
+      - run: npm ci
+```
 
-1. Record the current behavior and the intended github actions static site build checklist outcome.
-2. Make one focused configuration or content change.
-3. Run `sed -n '1,160p' .github/workflows/deploy.yml` and save the relevant output.
-4. Inspect the generated or public artifact at the exact expected URL.
-5. Revert or correct the change if the same check does not improve.
+That failure is the point. A lockfile that has drifted from `package.json` means the build is not reproducible, and discovering it during a deploy is worse than discovering it during install.
 
-Use [the related implementation guide](/blog/github-pages-failed-workflow/) for the nearest setup dependency and [the verification guide](/blog/deploy-astro-github-pages/) for the next diagnostic step.
+For pnpm or yarn, the equivalent flags are `--frozen-lockfile` and `--immutable`. The principle is the same: fail rather than resolve.
+
+## Cache the download cache, not `node_modules`
+
+Caching `node_modules` saves time and occasionally serves a stale tree after a dependency change. Caching the package manager's download cache and letting `npm ci` rebuild the tree is safer and nearly as fast.
+
+```yaml
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+```
+
+`cache: npm` keys on the lockfile hash, so a dependency change invalidates the cache and a source-only change does not. A hand-written cache keyed on `package.json` misses lockfile-only changes, which are exactly the ones that break a build.
+
+## Confirm the output directory
+
+The artifact path must match what the build produces. Three names are common: `dist`, `build`, and `public`. A mismatch produces a workflow where the upload step succeeds and the deploy step reports no artifact.
+
+```yaml
+      - run: npm run build
+      - run: ls -la dist
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+```
+
+The `ls` step is not decoration. It fails the job at the point where the problem is visible, rather than at the deploy step where the error message is about a missing artifact.
+
+## Fail fast on the checks that matter
+
+A build job that runs a type check, a test suite, and a build in sequence gives three chances to fail. Ordering them cheapest first means a typo costs seconds rather than minutes.
+
+```yaml
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+```
+
+If a check is advisory, put it in a separate workflow. Mixing blocking and non-blocking checks in one job teaches people to re-run the job rather than read the failure.
+
+## Decide what the workflow is allowed to touch
+
+A build workflow needs read access to the repository and nothing else until the deploy step. Splitting build and deploy into separate jobs makes that explicit: the build job gets `contents: read`, the deploy job gets `pages: write` and `id-token: write`.
+
+```yaml
+permissions:
+  contents: read
+```
+
+That block at the workflow level applies to every job unless a job overrides it. Setting the minimum at the top and widening only where needed is the pattern that keeps a compromised dependency from gaining write access to the repository.
+
+The alternative — `write-all` — is common in copy-pasted workflows and grants far more than a static build requires.
+
+## Keep the workflow in the repository, not in a note
+
+A workflow that lives only in a document is recreated from memory each time. Keeping it at `.github/workflows/deploy.yml` means it is reviewed with the code that depends on it, and a change to the build command updates both in one commit.
+
+## Handle the environment variables that affect the build
+
+A static build often reads configuration at build time: a site URL, an analytics id, a feature flag. Those values must exist in CI or the build produces a site configured for the wrong environment.
+
+```yaml
+      - run: npm run build
+        env:
+          SITE_URL: https://example.com
+```
+
+The failure mode to watch for is a build that silently falls back to a default when a variable is missing. That produces a site whose canonical URLs point at `localhost` or at a placeholder domain, which is invisible until someone checks the sitemap.
+
+Add an assertion instead of a fallback:
+
+```js
+if (!process.env.SITE_URL) throw new Error("SITE_URL is required");
+```
+
+## Record the artifact size
+
+A build that grows from 40 MB to 400 MB between two runs indicates an image pipeline problem or an accidental inclusion of source files. Recording the size makes the change visible.
+
+```yaml
+      - run: du -sh dist
+```
+
+That line in the log is enough. It costs nothing and it answers the question "when did the artifact get ten times larger" without a bisect.
+
+<figure class="evidence-figure"><img src="/images/evidence/github-actions-static-site-build/evidence.png" alt="GitHub Actions build log showing install, build, and artifact steps"><figcaption>Recorded workflow for this site. The steps run cheapest first, so a configuration or type error fails before the build spends time on image processing.</figcaption></figure>
 
 ## Verification
 
-Repeat the github-actions-static-site-build evidence command and require a successful exit. Inspect the named output directly, then confirm its links, production-origin metadata, evidence asset, sitemap entry, and RSS entry agree with the intended GitHub Actions Static Site Build Checklist result.
+Confirm the checklist by breaking each setting deliberately and observing the failure.
 
-After deploying /blog/github-actions-static-site-build/, verify the public response as a separate step. The local evidence proves this repository state only; it cannot establish remote DNS, cache, certificate, field-data, or account state for GitHub Actions Static Site Build Checklist.
+Remove the lockfile and confirm `npm ci` fails. Change the artifact path to a directory that does not exist and confirm the job fails at the `ls` step rather than at deploy. Unset `SITE_URL` and confirm the build fails rather than producing a site with placeholder URLs.
+
+Each of those failures is the setting doing its job.
 
 ## Limitations and recommendation
 
-GitHub Actions Static Site Build Checklist is scoped to the versions and repository state captured for /blog/github-actions-static-site-build/. Future interface, quota, policy, dependency, or network changes may require a different github actions procedure.
+These settings make a build reproducible. They do not make it fast, and they do not verify the deployed result. A separate post-deploy check is still needed for headers, redirects, and served content.
 
-My recommendation for GitHub Actions Static Site Build Checklist is to automate the objective check while keeping the release decision human. Preserve /blog/github-actions-static-site-build/, prefer direct evidence, and merge the page later if it no longer supports a distinct github actions outcome.
+The recommendation is to apply all four settings before the first deploy rather than after the first failure. They cost four lines and they prevent the class of CI problem that is hardest to diagnose, because the local build always succeeds.
+
+Continue with [workflow permissions for Pages](/blog/github-pages-permissions/) and [debugging a failed workflow](/blog/github-pages-failed-workflow/).

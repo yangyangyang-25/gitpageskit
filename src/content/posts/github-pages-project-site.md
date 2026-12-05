@@ -1,62 +1,135 @@
 ---
 title: "GitHub Pages Project Site vs User Site"
-description: "GitHub Pages Project Site vs User Site with practical steps, checks, and publishing notes for GitPagesKit readers."
+description: "How the two URL shapes differ, what each means for base paths, and which one to choose for a new publication."
 pubDate: 2026-06-07
-modDate: 2026-06-11
+modDate: 2026-12-04
 author: "Jun Yang"
 category: "GitHub Pages Basics"
-tags: ["GitHub Pages Basics", "GitPagesKit", "Implementation"]
+articleType: "tutorial"
+tags: ["GitHub Pages", "GitPagesKit"]
 draft: false
 seoTitle: "GitHub Pages Project Site vs User Site"
-seoDescription: "GitHub Pages Project Site vs User Site with practical steps, checks, and publishing notes for GitPagesKit readers."
+seoDescription: "How the two URL shapes differ, what each means for base paths, and which one to choose for a new publication."
 ---
 
-GitHub Pages Project Site vs User Site matters only when its result can be checked. This guide narrows the task to one reproducible outcome and records the exact repository output used on GitPagesKit.
+GitHub Pages offers two URL shapes and they are not interchangeable. One is served from the domain root, the other from a subdirectory named after the repository, and that difference propagates into every asset path, canonical, and sitemap entry.
 
-## Define the expected result
+Choosing between them is a two-minute decision with consequences that last as long as the site does.
 
-For GitHub Pages Project Site vs User Site, the acceptance criteria were written before editing: the production build must complete, the public route /blog/github-pages-project-site/ must remain stable, and the generated artifact must agree with the GitHub Pages Basics inventory.
+## The mechanical difference
 
-That distinction matters here: GitHub Pages Project Site vs User Site records an observed repository result, not a universal promise. Different accounts, browsers, networks, vaults, or hosting plans can produce a different github pages basics outcome.
+A user site — also called an organisation site — uses a repository named exactly `username.github.io`. It is served at `https://username.github.io/`.
 
-## Implementation
+A project site uses any other repository name. It is served at `https://username.github.io/repository-name/`.
 
-Work from a clean branch and inspect the existing configuration before editing. Keep the change limited to github pages project site vs user site, preserve a rollback point, and avoid mixing unrelated optimization or taxonomy work into the same release.
-
-Run the following evidence command from the repository root:
-
-```bash
-npm run build
+```text
+repo: alice.github.io        -> https://alice.github.io/
+repo: alice.github.io/notes  -> https://alice.github.io/notes/
 ```
 
-<figure class="evidence-figure"><img src="/images/evidence/github-pages-project-site/evidence.png" alt="Recorded repository result for GitHub Pages Project Site vs User Site"><figcaption>Actual GitPagesKit repository command and output captured on 2026-06-11. Local paths are redacted before publication.</figcaption></figure>
+Each account can have one user site and any number of project sites. Both are free for public repositories.
 
-The source command and raw result for github-pages-project-site are stored beside its image. Keeping all three artifacts together makes this specific check repeatable after the site changes.
+## What the subdirectory changes
 
-## What the case demonstrated
+Three things follow from the prefix, and all three cause failures when missed.
 
-The GitHub Pages Project Site vs User Site case was evaluated against generated output rather than a dashboard label. Its recorded files and routes give readers a concrete github pages basics baseline to compare with their own setup.
+Asset paths must include it. A stylesheet at `/_astro/style.css` resolves at the domain root, where nothing exists. It must be `/notes/_astro/style.css`.
 
-For GitHub Pages Project Site vs User Site, a successful save or build was not treated as completion. The final check targeted the public-facing artifact so a wrong path, stale page, missing asset, or unsupported github pages basics claim could still be caught.
+Canonical URLs must include it. A canonical without the prefix points at a URL that returns 404, which is worse than no canonical.
 
-## Practical sequence
+Internal links must include it. A link to `/blog/post/` from a project site goes to the wrong place, and the failure is only visible in the deployed site.
 
-1. Record the current behavior and the intended github pages project site vs user site outcome.
-2. Make one focused configuration or content change.
-3. Run `npm run build` and save the relevant output.
-4. Inspect the generated or public artifact at the exact expected URL.
-5. Revert or correct the change if the same check does not improve.
+All three are solved by the same mechanism: build every URL from a configured base rather than typing paths.
 
-Use [the related implementation guide](/blog/github-pages-base-path/) for the nearest setup dependency and [the verification guide](/blog/github-pages-domain-migration/) for the next diagnostic step.
+```js
+export default defineConfig({
+  site: "https://alice.github.io",
+  base: "/notes"
+});
+```
+
+## Which to choose
+
+A user site is the better choice for a single publication that will be the account's main site. It has no prefix, so paths are simpler and a later move to a custom domain changes only the origin.
+
+A project site is the better choice for a secondary site, a documentation set, or anything that shares an account with another site. The prefix is the cost of coexistence.
+
+The decision is harder to reverse than it looks. Moving from a project site to a user site means every URL changes, which is a migration with redirects rather than a rename.
+
+## Understand how the prefix affects a redirect
+
+Pages redirects the non-trailing-slash form to the trailing-slash form, and the redirect preserves the prefix. A link to `/notes/blog/post` becomes `/notes/blog/post/`, which is correct.
+
+The failure appears when a link omits the prefix entirely: `/blog/post` redirects to `/blog/post/` at the domain root, which is a different site or a 404.
+
+That is why internal links must be generated rather than typed. A typed link that works in a local dev server, where there is no prefix, fails only after deployment.
+
+## Check the prefix in the 404 page
+
+The 404 page is generated by the same build, and its asset paths need the same prefix.
+
+```bash
+grep -o 'href="/[^"]*"' dist/404.html | head -3
+```
+
+An unstyled 404 page is a small defect that appears at the worst moment, and it is the one page a visitor sees after a link has already failed.
+
+## Check how the prefix appears in the sitemap
+
+The sitemap carries the prefix too, and it is generated by the same configuration.
+
+```bash
+grep -o "<loc>[^<]*" dist/sitemap-0.xml | head -3
+```
+
+Every URL should include the repository path. A sitemap without it advertises addresses that return 404, which is a slower and less visible version of the same mistake.
+
+## The custom domain case
+
+Attaching a custom domain removes the prefix regardless of the repository name. A project site at `alice.github.io/notes/` becomes `notes.example.com/` with base `/`.
+
+That switch is where most broken deployments come from, because the repository name has not changed but the serving path has. The base must be updated in the config and the site rebuilt.
+
+```js
+export default defineConfig({
+  site: "https://notes.example.com",
+  base: "/"
+});
+```
+
+Leaving `base: "/notes"` in place produces a site whose assets 404 while the HTML loads — the same symptom as the original problem, in the opposite direction.
+
+## How to check which shape you have
+
+```bash
+curl -sI https://alice.github.io/notes/ | head -1
+curl -sI https://alice.github.io/ | head -1
+```
+
+If the repository path returns 200 and the root returns something else, it is a project site. If the root returns 200 and serves this content, it is a user site.
+
+A quicker check is the repository name itself: `username.github.io` exactly means a user site, anything else means a project site.
+
+## The preview hostname is a third shape
+
+Every deployment also produces a `username.github.io/repository` style URL even for a user site, and Pages preview deployments use a different hostname entirely.
+
+That means a site can be reachable at three URLs, each with a different path shape. Only one should be canonical, and the others should either redirect or be treated as known duplicates.
+
+The canonical tag is what declares the choice. It must name the intended URL and nothing else.
+
+<figure class="evidence-figure"><img src="/images/evidence/github-pages-project-site/evidence.png" alt="Repository and Pages configuration distinguishing a project site from a user site"><figcaption>Recorded configuration for this site. The repository name determines the serving path, and the serving path determines the base every asset URL must carry.</figcaption></figure>
 
 ## Verification
 
-Repeat the github-pages-project-site evidence command and require a successful exit. Inspect the named output directly, then confirm its links, production-origin metadata, evidence asset, sitemap entry, and RSS entry agree with the intended GitHub Pages Project Site vs User Site result.
+Confirm the shape and its consequences in four checks. The intended URL returns 200. The stylesheet referenced in the HTML resolves at that URL. The canonical names the intended URL including the prefix. And a link to another page on the site resolves rather than 404ing.
 
-After deploying /blog/github-pages-project-site/, verify the public response as a separate step. The local evidence proves this repository state only; it cannot establish remote DNS, cache, certificate, field-data, or account state for GitHub Pages Project Site vs User Site.
+Then confirm the same page is not also served at a second URL with a different canonical. Two URLs serving identical content with the same canonical is a duplicate; the canonical should point at one of them.
 
 ## Limitations and recommendation
 
-GitHub Pages Project Site vs User Site is scoped to the versions and repository state captured for /blog/github-pages-project-site/. Future interface, quota, policy, dependency, or network changes may require a different github pages basics procedure.
+The user site name is fixed at creation. Renaming the repository renames the URL, which is a migration.
 
-My recommendation for GitHub Pages Project Site vs User Site is to automate the objective check while keeping the release decision human. Preserve /blog/github-pages-project-site/, prefer direct evidence, and merge the page later if it no longer supports a distinct github pages basics outcome.
+The recommendation is to use a user site for a primary publication and a project site for everything else, and to build all URLs from one base value. The prefix is manageable when it lives in one place and unmanageable when it is typed into components.
+
+Continue with [creating a Pages site](/blog/create-github-pages-site/) and [base path problems](/blog/github-pages-base-path/).

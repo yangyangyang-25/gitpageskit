@@ -1,62 +1,158 @@
 ---
 title: "Fix Base Path Problems on GitHub Pages"
-description: "Fix Base Path Problems on GitHub Pages with practical steps, checks, and publishing notes for GitPagesKit readers."
+description: "Diagnose the subpath mismatch that breaks every asset, and fix it at the configuration rather than the component."
 pubDate: 2026-06-07
-modDate: 2026-06-11
+modDate: 2026-12-04
 author: "Jun Yang"
-category: "Static Site Deployments"
-tags: ["Static Site Deployments", "GitPagesKit", "Implementation"]
+category: "Troubleshooting"
+articleType: "troubleshooting"
+tags: ["GitHub Pages", "GitPagesKit"]
 draft: false
 seoTitle: "Fix Base Path Problems on GitHub Pages"
-seoDescription: "Fix Base Path Problems on GitHub Pages with practical steps, checks, and publishing notes for GitPagesKit readers."
+seoDescription: "Diagnose the subpath mismatch that breaks every asset, and fix it at the configuration rather than the component."
 ---
 
-Fix Base Path Problems on GitHub Pages matters only when its result can be checked. This guide narrows the task to one reproducible outcome and records the exact repository output used on GitPagesKit.
+## The symptom
 
-## Define the expected result
+The page loads as unstyled HTML. Images show as broken icons. Clicking any navigation link returns GitHub's 404 page. The deployment reports success.
 
-For Fix Base Path Problems on GitHub Pages, the acceptance criteria were written before editing: the production build must complete, the public route /blog/github-pages-base-path/ must remain stable, and the generated artifact must agree with the Static Site Deployments inventory.
+Three different visible failures, one cause: the generated HTML references paths that do not match where the site is served.
 
-That distinction matters here: Fix Base Path Problems on GitHub Pages records an observed repository result, not a universal promise. Different accounts, browsers, networks, vaults, or hosting plans can produce a different static site deployments outcome.
+## Confirm it in one request
 
-## Implementation
+Do not open the config first. Look at what the page asks for.
 
-Work from a clean branch and inspect the existing configuration before editing. Keep the change limited to base path problems on github pages, preserve a rollback point, and avoid mixing unrelated optimization or taxonomy work into the same release.
+```bash
+curl -s https://username.github.io/repo/ | grep -o 'href="/[^"]*"' | head -5
+```
 
-Run the following evidence command from the repository root:
+If the output contains `href="/_astro/style.css"` while the site is served from `/repo/`, the asset path is root-relative. The browser requests it from the domain root, where it does not exist.
+
+The second confirmation requests the same asset at both paths:
+
+```bash
+curl -sI https://username.github.io/_astro/style.css | head -1
+curl -sI https://username.github.io/repo/_astro/style.css | head -1
+```
+
+A 404 followed by a 200 proves the file is published and requested from the wrong place.
+
+## Match the base to the serving path
+
+| Served at | `base` |
+| --- | --- |
+| `username.github.io/` | `/` |
+| `username.github.io/repo/` | `/repo` |
+| `example.com/` with custom domain | `/` |
+
+The third row is the trap. Attaching a custom domain changes the serving path to the domain root without changing the repository name, so a config that was correct becomes wrong at the moment the site starts working.
+
+```js
+export default defineConfig({
+  site: "https://username.github.io",
+  base: "/repo"
+});
+```
+
+The reverse error is equally common: removing `base` while the site is still served from the repository subpath, which breaks every asset in the opposite direction.
+
+## Find the paths that are hardcoded
+
+A correct config with one hardcoded path produces a partially broken page, which is harder to diagnose than a fully broken one.
 
 ```bash
 npm run build
+grep -o 'src="/[^"]*"' dist/index.html | head -10
+grep -o 'href="/[^"]*"' dist/index.html | head -10
 ```
 
-<figure class="evidence-figure"><img src="/images/evidence/github-pages-base-path/evidence.png" alt="Recorded repository result for Fix Base Path Problems on GitHub Pages"><figcaption>Actual GitPagesKit repository command and output captured on 2026-06-11. Local paths are redacted before publication.</figcaption></figure>
+Every path should begin with the base. The ones that do not are in a component or in Markdown content.
 
-The source command and raw result for github-pages-base-path are stored beside its image. Keeping all three artifacts together makes this specific check repeatable after the site changes.
+The three usual offenders: an image tag with a root-relative source in a Markdown file, a `fetch` call to a root-relative path in a script, and a canonical built by concatenation rather than from config.
 
-## What the case demonstrated
+## Check the CSS as well as the HTML
 
-The Fix Base Path Problems on GitHub Pages case was evaluated against generated output rather than a dashboard label. Its recorded files and routes give readers a concrete static site deployments baseline to compare with their own setup.
+An asset referenced inside a stylesheet has the same problem and is invisible in the HTML.
 
-For Fix Base Path Problems on GitHub Pages, a successful save or build was not treated as completion. The final check targeted the public-facing artifact so a wrong path, stale page, missing asset, or unsupported static site deployments claim could still be caught.
+```bash
+grep -o 'url([^)]*)' dist/assets/*.css | head -10
+```
 
-## Practical sequence
+A font at `/fonts/inter.woff2` inside the CSS resolves from the domain root. The symptom is a page that renders with the fallback font and no error in the console, which is easy to miss.
 
-1. Record the current behavior and the intended base path problems on github pages outcome.
-2. Make one focused configuration or content change.
-3. Run `npm run build` and save the relevant output.
-4. Inspect the generated or public artifact at the exact expected URL.
-5. Revert or correct the change if the same check does not improve.
+The fix is the same: the URL must include the base, either written at build time or expressed relative to the stylesheet.
 
-Use [the related implementation guide](/blog/github-pages-dns-records/) for the nearest setup dependency and [the verification guide](/blog/github-actions-static-site-build/) for the next diagnostic step.
+## Write the base value into the README
+
+The base path is the single value that decides whether the site works, and it lives in a configuration file that contributors rarely open. Recording it in the README, next to the URL the site is served from, makes the relationship explicit and prevents the change that breaks everything.
+
+## Confirm the fix survives a config change
+
+A base path fix that lives in a component breaks the next time the base changes. The durable fix is one helper that reads the configured value, used everywhere.
+
+## Check the links inside article content
+
+Markdown content is the easiest place to hardcode a path, because the author is writing prose rather than a component.
+
+```bash
+grep -rn '](/images/' src/content/posts | head -5
+grep -rn '](/blog/' src/content/posts | head -5
+```
+
+A link written as `/images/foo.png` in an article resolves from the domain root. On a project site it must be `/repo/images/foo.png`, and the author has no reason to know the prefix.
+
+Two fixes exist. Move images into the asset pipeline so the framework rewrites the path, or add a remark plugin that prefixes root-relative links at build time. The second is more invasive and handles every case, including links between articles.
+
+Leaving it to authors does not work: the failure is invisible locally, appears only after deployment, and affects whichever article the author edited last.
+
+## Check the 404 page's own asset paths
+
+A custom 404 page is generated by the same build and has the same prefix requirement. It is easy to forget because it is rarely visited during development.
+
+```bash
+grep -o 'href="/[^"]*"' dist/404.html | head -3
+```
+
+A 404 page whose stylesheet path omits the base renders unstyled exactly when a reader has already hit a dead end. That is the worst moment to add a second failure.
+
+## Check the canonical separately
+
+```bash
+grep -o 'rel="canonical" href="[^"]*"' dist/blog/*/index.html | head -3
+```
+
+A canonical missing the base points at a URL that returns 404, which is worse than a canonical pointing at the wrong host because it describes a page that does not exist.
+
+## Rule out `.nojekyll` before concluding
+
+An `_astro` directory without a `.nojekyll` file in the published root is not served, because Jekyll ignores directories starting with an underscore. The symptom is identical: HTML loads, assets 404.
+
+```bash
+curl -sI https://username.github.io/repo/.nojekyll | head -1
+```
+
+A 404 on that file means it is missing, and the asset problem is not the base path at all. Add it to the public directory and redeploy.
+
+That single check distinguishes the two causes that look the same, and it is worth running before editing any configuration.
+
+<figure class="evidence-figure"><img src="/images/evidence/github-pages-base-path/evidence.png" alt="Build output showing generated asset paths compared against the serving path"><figcaption>Recorded build for this site. The generated paths are the contract with the host; comparing them against the actual serving path identifies the mismatch without a browser.</figcaption></figure>
 
 ## Verification
 
-Repeat the github-pages-base-path evidence command and require a successful exit. Inspect the named output directly, then confirm its links, production-origin metadata, evidence asset, sitemap entry, and RSS entry agree with the intended Fix Base Path Problems on GitHub Pages result.
+After the fix, confirm four things. The stylesheet loads and the page is styled. An article image loads. Navigation links resolve. The canonical includes the production origin and the base.
 
-After deploying /blog/github-pages-base-path/, verify the public response as a separate step. The local evidence proves this repository state only; it cannot establish remote DNS, cache, certificate, field-data, or account state for Fix Base Path Problems on GitHub Pages.
+Then check the sitemap, which carries the same prefix:
+
+```bash
+grep -o "<loc>[^<]*" dist/sitemap-0.xml | head -3
+```
+
+A sitemap without the base is the same bug one layer deeper, and it produces 404 reports long after the visible page is fixed.
 
 ## Limitations and recommendation
 
-Fix Base Path Problems on GitHub Pages is scoped to the versions and repository state captured for /blog/github-pages-base-path/. Future interface, quota, policy, dependency, or network changes may require a different static site deployments procedure.
+There is no server-side workaround on Pages. No headers to rewrite, no redirect engine to catch a wrong path. The only fix is generating correct paths.
 
-My recommendation for Fix Base Path Problems on GitHub Pages is to automate the objective check while keeping the release decision human. Preserve /blog/github-pages-base-path/, prefer direct evidence, and merge the page later if it no longer supports a distinct static site deployments outcome.
+The recommendation is to build every URL from one helper that reads the base, and to check `.nojekyll` before editing config. Those two habits prevent the failure and shorten the diagnosis when it appears anyway.
+
+Continue with [deploying Astro to GitHub Pages](/blog/deploy-astro-github-pages/) and [fixing 404 errors](/blog/github-pages-404-fix/).
