@@ -54,9 +54,15 @@ async function renderEvidence(slug, command, result) {
 // instead of re-running the recorded command. Use it after a template or branding
 // change, when the recorded output must stay exactly as captured.
 const FROM_CACHE = process.argv.includes("--from-cache");
+const ONLY = (process.argv.find((a) => a.startsWith("--only=")) ?? "").replace("--only=", "")
+  .split(",")
+  .filter(Boolean);
 
 if (!FROM_CACHE) {
-  const files = (await readdir(postsDir)).filter((file) => file.endsWith(".md")).sort();
+  const files = (await readdir(postsDir))
+  .filter((file) => file.endsWith(".md"))
+  .filter((file) => !ONLY.length || ONLY.includes(file.replace(/\.md$/, "")))
+  .sort();
 
   // Create the complete evidence inventory first so commands that run the content audit
   // can inspect the same file set that will be published.

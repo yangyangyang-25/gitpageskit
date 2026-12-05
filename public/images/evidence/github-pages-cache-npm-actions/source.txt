@@ -1,0 +1,1 @@
+grep -n "cache\|node-version" .github/workflows/deploy.yml

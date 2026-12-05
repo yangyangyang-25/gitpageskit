@@ -24,7 +24,7 @@ const WORD_FLOORS = {
 };
 const EXPECTED_TYPES = {
   pillar: 5,
-  tutorial: 12,
+  tutorial: 17,
   troubleshooting: 5,
 };
 
@@ -192,8 +192,8 @@ function validateTaxonomy(articles, errors, warnings) {
 }
 
 function validateArticles(articles, errors, warnings) {
-  if (articles.length !== 22) {
-    errors.push(`expected 22 published articles, found ${articles.length}`);
+  if (articles.length !== 27) {
+    errors.push(`expected 27 published articles, found ${articles.length}`);
   }
 
   addDuplicateErrors(articles, "title", errors);

@@ -1,0 +1,1 @@
+ls -a public | grep -i jekyll || echo "no .nojekyll in public/"

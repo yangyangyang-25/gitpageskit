@@ -30,7 +30,7 @@ function filler(targetWords, label) {
 
 function typeForIndex(index) {
   if (index < 5) return "pillar";
-  if (index < 17) return "tutorial";
+  if (index < 22) return "tutorial";
   return "troubleshooting";
 }
 
@@ -85,7 +85,7 @@ ${body}
 
 async function fixtureSite(options = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "astroseo-audit-"));
-  const count = options.count ?? 22;
+  const count = options.count ?? 27;
   const slugs = Array.from({ length: count }, (_, index) => `guide-${index + 1}`);
 
   for (const [index, slug] of slugs.entries()) {
@@ -129,12 +129,12 @@ async function fixtureSite(options = {}) {
   return root;
 }
 
-test("accepts a complete 22-article site", async () => {
+test("accepts a complete 27-article site", async () => {
   const report = await auditSite(await fixtureSite());
   assert.deepEqual(report.errors, []);
-  assert.equal(report.articles.length, 22);
+  assert.equal(report.articles.length, 27);
   assert.equal(report.redirects.length, 1);
-  assert.deepEqual(report.typeCounts, { pillar: 5, tutorial: 12, troubleshooting: 5 });
+  assert.deepEqual(report.typeCounts, { pillar: 5, tutorial: 17, troubleshooting: 5 });
 });
 
 test("counts prose words without code blocks or HTML tags", () => {
@@ -142,9 +142,9 @@ test("counts prose words without code blocks or HTML tags", () => {
   assert.equal(words, 4);
 });
 
-test("rejects an article count other than 22", async () => {
-  const report = await auditSite(await fixtureSite({ count: 21 }));
-  assert.match(report.errors.join("\n"), /expected 22 published articles, found 21/);
+test("rejects an article count other than 27", async () => {
+  const report = await auditSite(await fixtureSite({ count: 26 }));
+  assert.match(report.errors.join("\n"), /expected 27 published articles, found 26/);
 });
 
 test("rejects an article below the type word floor", async () => {
