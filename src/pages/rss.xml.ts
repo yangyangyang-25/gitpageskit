@@ -6,8 +6,9 @@ export async function GET(context: { site: URL }) {
   const posts = sortPosts((await getCollection("posts")).filter(isPublished));
 
   return rss({
-    title: "AstroSEO.io",
-    description: "Practical Astro SEO guides",
+    title: "GitPagesKit",
+    description:
+      "Hands-on GitHub Pages guides for static sites, custom domains, and automated deployments.",
     site: context.site,
     items: posts.map((post) => ({
       title: post.data.title,

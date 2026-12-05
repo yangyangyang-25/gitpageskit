@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { auditSite } from "./content-audit.mjs";
+import { auditSite, countBodyWords } from "./content-audit.mjs";
 
 async function write(root, relativePath, content) {
   const target = path.join(root, relativePath);
@@ -12,15 +12,41 @@ async function write(root, relativePath, content) {
   await writeFile(target, content);
 }
 
+const FILLER_SENTENCE =
+  "A measured observation records the exact command, the captured output, and the decision that followed from it.";
+
+function filler(targetWords, label) {
+  const paragraphs = [];
+  let words = 0;
+  let index = 0;
+  while (words < targetWords) {
+    index += 1;
+    const paragraph = `Step ${index} for ${label}: ${FILLER_SENTENCE} The operator reruns the check and compares the new output with the saved result before accepting the change.`;
+    paragraphs.push(paragraph);
+    words += countBodyWords(paragraph);
+  }
+  return paragraphs.join("\n\n");
+}
+
+function typeForIndex(index) {
+  if (index < 5) return "pillar";
+  if (index < 17) return "tutorial";
+  return "troubleshooting";
+}
+
 function article(slug, overrides = {}) {
   const title = overrides.title ?? `Complete Astro Guide ${slug}`;
   const description =
     overrides.description ?? `A practical and reproducible guide for the ${slug} workflow.`;
+  const articleType = overrides.articleType ?? "tutorial";
+  const targetWords = overrides.targetWords ?? (articleType === "pillar" ? 1250 : 950);
   const body =
     overrides.body ??
     `## Problem and outcome
 
-This fixture demonstrates a concrete result.
+This fixture demonstrates a concrete result for ${slug}.
+
+${filler(targetWords, slug)}
 
 ## Implementation
 
@@ -34,7 +60,7 @@ Read [guide one](/blog/guide-one/) and [guide two](/blog/guide-two/).
 
 ## Verification
 
-Confirm the command exits successfully.
+Confirm the command exits successfully and compare the output with the saved result.
 
 ## Limitations and recommendation
 
@@ -46,6 +72,7 @@ description: "${description}"
 pubDate: 2026-06-11
 author: "Jun Yang"
 category: "Astro Guides"
+articleType: "${articleType}"
 tags: ["Astro", "Testing"]
 draft: false
 seoTitle: "${overrides.seoTitle ?? title}"
@@ -63,7 +90,8 @@ async function fixtureSite(options = {}) {
 
   for (const [index, slug] of slugs.entries()) {
     const overrides = index === 0 ? options.firstArticle ?? {} : {};
-    await write(root, `src/content/posts/${slug}.md`, article(slug, overrides));
+    const articleType = overrides.articleType ?? typeForIndex(index);
+    await write(root, `src/content/posts/${slug}.md`, article(slug, { ...overrides, articleType }));
     await write(root, `public/images/evidence/${slug}/source.txt`, "npm run build\n");
     await write(root, `public/images/evidence/${slug}/result.txt`, "build complete\n");
     await write(root, `public/images/evidence/${slug}/evidence.png`, "fixture image");
@@ -106,11 +134,72 @@ test("accepts a complete 22-article site", async () => {
   assert.deepEqual(report.errors, []);
   assert.equal(report.articles.length, 22);
   assert.equal(report.redirects.length, 1);
+  assert.deepEqual(report.typeCounts, { pillar: 5, tutorial: 12, troubleshooting: 5 });
+});
+
+test("counts prose words without code blocks or HTML tags", () => {
+  const words = countBodyWords("One two three.\n\n```bash\nnpm run build\n```\n\n<figure><img src=\"/x.png\" alt=\"x\"></figure>\n\n[link](/blog/a/)");
+  assert.equal(words, 4);
 });
 
 test("rejects an article count other than 22", async () => {
   const report = await auditSite(await fixtureSite({ count: 21 }));
   assert.match(report.errors.join("\n"), /expected 22 published articles, found 21/);
+});
+
+test("rejects an article below the type word floor", async () => {
+  const shortBody = `## Problem and outcome
+
+Short body only.
+
+<figure><img src="/images/evidence/guide-1/evidence.png" alt="Build result"><figcaption>Fixture.</figcaption></figure>
+
+Read [guide one](/blog/guide-one/) and [guide two](/blog/guide-two/).
+
+## Verification
+
+Confirm the command exits successfully.
+
+## Limitations and recommendation
+
+Use this for static sites only.`;
+  const report = await auditSite(
+    await fixtureSite({ firstArticle: { body: shortBody, articleType: "tutorial" } })
+  );
+  assert.match(report.errors.join("\n"), /guide-1: \d+ body words is below the absolute floor of 850/);
+});
+
+test("rejects a pillar that only clears the absolute floor", async () => {
+  const body = `## Problem and outcome
+
+${filler(900, "guide-1")}
+
+<figure><img src="/images/evidence/guide-1/evidence.png" alt="Build result"><figcaption>Fixture.</figcaption></figure>
+
+Read [guide one](/blog/guide-one/) and [guide two](/blog/guide-two/).
+
+## Verification
+
+Confirm the command exits successfully.
+
+## Limitations and recommendation
+
+Use this for static sites only.`;
+  const report = await auditSite(
+    await fixtureSite({ firstArticle: { body, articleType: "pillar" } })
+  );
+  assert.match(report.errors.join("\n"), /guide-1: \d+ body words is below the pillar floor of 1200/);
+});
+
+test("rejects a missing articleType", async () => {
+  const root = await fixtureSite();
+  await write(
+    root,
+    "src/content/posts/guide-3.md",
+    article("guide-3").replace('articleType: "tutorial"\n', "")
+  );
+  const report = await auditSite(root);
+  assert.match(report.errors.join("\n"), /guide-3: missing articleType/);
 });
 
 test("rejects an article without verification", async () => {
@@ -185,4 +274,16 @@ test("accepts a Contact page that reads the Issues URL from site config", async 
   await write(root, "src/config/site.ts", 'export const siteConfig = { siteUrl: "https://example.com", issuesUrl: "https://github.com/example/site/issues" };\n');
   const report = await auditSite(root);
   assert.doesNotMatch(report.errors.join("\n"), /contact: missing GitHub Issues URL/);
+});
+
+test("rejects a taxonomy full of single-use tags", async () => {
+  const root = await fixtureSite();
+  const tags = Array.from({ length: 8 }, (_, index) => `"Single ${index}"`).join(", ");
+  await write(
+    root,
+    "src/content/posts/guide-3.md",
+    article("guide-3").replace('tags: ["Astro", "Testing"]', `tags: [${tags}]`)
+  );
+  const report = await auditSite(root);
+  assert.match(report.errors.join("\n"), /tags appear on a single article/);
 });

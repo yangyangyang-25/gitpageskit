@@ -10,7 +10,27 @@ const BANNED_PHRASES = [
   "Final checklist",
   "Publishing note",
   "launch set",
+  "the useful boundary is",
+  "This site's build copies",
+  "rather than presenting one repository as a universal benchmark",
 ];
+
+// Word floors count body prose only: frontmatter, fenced code, inline code, and HTML tags are excluded.
+const ABSOLUTE_FLOOR = 850;
+const WORD_FLOORS = {
+  pillar: 1200,
+  tutorial: 900,
+  troubleshooting: 900,
+};
+const EXPECTED_TYPES = {
+  pillar: 5,
+  tutorial: 12,
+  troubleshooting: 5,
+};
+
+// A 22-article site does not need dozens of single-use tags; each one becomes a thin archive page.
+const TAG_LIMIT = 12;
+const SINGLE_USE_TAG_LIMIT = 3;
 
 async function exists(target) {
   try {
@@ -28,15 +48,37 @@ function parseScalar(value) {
   return trimmed.replace(/^['"]|['"]$/g, "");
 }
 
+function parseList(value) {
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("[")) return [];
+  return trimmed
+    .replace(/^\[|\]$/g, "")
+    .split(",")
+    .map((item) => item.trim().replace(/^['"]|['"]$/g, ""))
+    .filter(Boolean);
+}
+
 function parseMarkdown(source, slug) {
   const match = source.match(/^---\s*\n([\s\S]*?)\n---\s*\n([\s\S]*)$/);
   if (!match) return { slug, data: {}, body: source };
   const data = {};
   for (const line of match[1].split("\n")) {
     const field = line.match(/^([A-Za-z][A-Za-z0-9]*):\s*(.*)$/);
-    if (field) data[field[1]] = parseScalar(field[2]);
+    if (!field) continue;
+    const [, key, raw] = field;
+    data[key] = key === "tags" ? parseList(raw) : parseScalar(raw);
   }
   return { slug, data, body: match[2] };
+}
+
+// Prose word count: drops fenced code, inline code, and HTML tags so a page cannot reach the
+// floor with code blocks alone.
+export function countBodyWords(body) {
+  const withoutFences = body.replace(/```[\s\S]*?```/g, " ");
+  const withoutInlineCode = withoutFences.replace(/`[^`]*`/g, " ");
+  const withoutHtml = withoutInlineCode.replace(/<[^>]+>/g, " ");
+  const withoutMarkdownLinks = withoutHtml.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+  return (withoutMarkdownLinks.match(/[A-Za-z0-9][A-Za-z0-9'’-]*/g) ?? []).length;
 }
 
 async function readArticles(rootDir) {
@@ -47,7 +89,10 @@ async function readArticles(rootDir) {
   for (const file of files) {
     const source = await readFile(path.join(postsDir, file), "utf8");
     const article = parseMarkdown(source, file.replace(/\.mdx?$/, ""));
-    if (article.data.draft !== true) articles.push(article);
+    if (article.data.draft !== true) {
+      article.words = countBodyWords(article.body);
+      articles.push(article);
+    }
   }
   return articles;
 }
@@ -89,7 +134,64 @@ function addDuplicateErrors(articles, field, errors) {
   }
 }
 
-function validateArticles(articles, errors) {
+function validateArticleType(articles, errors) {
+  const counts = { pillar: 0, tutorial: 0, troubleshooting: 0 };
+  for (const article of articles) {
+    const type = article.data.articleType;
+    if (!type) {
+      errors.push(`${article.slug}: missing articleType (pillar, tutorial, or troubleshooting)`);
+      continue;
+    }
+    if (!(type in WORD_FLOORS)) {
+      errors.push(`${article.slug}: unknown articleType "${type}"`);
+      continue;
+    }
+    counts[type] += 1;
+  }
+  for (const [type, expected] of Object.entries(EXPECTED_TYPES)) {
+    if (counts[type] !== expected) {
+      errors.push(`expected ${expected} ${type} articles, found ${counts[type]}`);
+    }
+  }
+  return counts;
+}
+
+function validateWordCount(articles, errors) {
+  for (const article of articles) {
+    const type = article.data.articleType;
+    const floor = WORD_FLOORS[type] ?? ABSOLUTE_FLOOR;
+    if (article.words < ABSOLUTE_FLOOR) {
+      errors.push(`${article.slug}: ${article.words} body words is below the absolute floor of ${ABSOLUTE_FLOOR}`);
+    } else if (article.words < floor) {
+      errors.push(`${article.slug}: ${article.words} body words is below the ${type} floor of ${floor}`);
+    }
+  }
+}
+
+function validateTaxonomy(articles, errors, warnings) {
+  const counts = new Map();
+  const categories = new Set();
+  for (const article of articles) {
+    for (const tag of article.data.tags ?? []) {
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    if (article.data.category) categories.add(article.data.category);
+  }
+  if (counts.size > TAG_LIMIT) {
+    errors.push(`taxonomy uses ${counts.size} tags, above the limit of ${TAG_LIMIT}`);
+  }
+  const singleUse = [...counts.entries()].filter(([, count]) => count === 1).map(([tag]) => tag);
+  if (singleUse.length > SINGLE_USE_TAG_LIMIT) {
+    errors.push(
+      `${singleUse.length} tags appear on a single article (limit ${SINGLE_USE_TAG_LIMIT}): ${singleUse.join(", ")}`
+    );
+  }
+  if (categories.size < 5) {
+    warnings.push(`only ${categories.size} categories are in use`);
+  }
+}
+
+function validateArticles(articles, errors, warnings) {
   if (articles.length !== 22) {
     errors.push(`expected 22 published articles, found ${articles.length}`);
   }
@@ -126,6 +228,11 @@ function validateArticles(articles, errors) {
       if (!alt.trim()) errors.push(`${article.slug}: evidence image requires alt text`);
     }
   }
+
+  const counts = validateArticleType(articles, errors);
+  validateWordCount(articles, errors);
+  validateTaxonomy(articles, errors, warnings);
+  return counts;
 }
 
 async function validateEvidence(rootDir, articles, errors) {
@@ -226,41 +333,100 @@ async function readSiteUrl(rootDir) {
   return source.match(/siteUrl:\s*["']([^"']+)["']/)?.[1] ?? "";
 }
 
+async function readSiteSlug(rootDir) {
+  const file = path.join(rootDir, "package.json");
+  if (await exists(file)) {
+    const pkg = JSON.parse(await readFile(file, "utf8"));
+    if (pkg.name) return pkg.name;
+  }
+  return path.basename(rootDir);
+}
+
 export async function auditSite(rootDir) {
   const errors = [];
   const warnings = [];
   const articles = await readArticles(rootDir);
   const redirects = await readRedirects(rootDir);
   const mapRows = await readMap(rootDir);
-  validateArticles(articles, errors);
+  const typeCounts = validateArticles(articles, errors, warnings);
   await validateEvidence(rootDir, articles, errors);
   await validatePages(rootDir, errors);
   validateRedirects(mapRows, redirects, new Set(articles.map((article) => article.slug)), errors);
   validateCanonicalUniqueness(articles, await readSiteUrl(rootDir), errors);
-  return { errors, warnings, articles, redirects };
+
+  const wordCounts = articles.map((article) => article.words).sort((a, b) => a - b);
+  const stats = {
+    min: wordCounts[0] ?? 0,
+    median: wordCounts.length ? wordCounts[Math.floor(wordCounts.length / 2)] : 0,
+    max: wordCounts[wordCounts.length - 1] ?? 0,
+    total: wordCounts.reduce((sum, value) => sum + value, 0),
+  };
+  const tagCounts = new Map();
+  for (const article of articles) {
+    for (const tag of article.data.tags ?? []) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+  }
+
+  return {
+    errors,
+    warnings,
+    articles,
+    redirects,
+    typeCounts,
+    wordStats: stats,
+    tagCount: tagCounts.size,
+  };
 }
 
-async function writeReports(rootDir, report) {
+export async function writeReports(rootDir, report) {
+  const siteSlug = await readSiteSlug(rootDir);
   const reportDir = path.join(rootDir, "work/content-audit");
   await mkdir(reportDir, { recursive: true });
   const summary = {
+    site: siteSlug,
     articleCount: report.articles.length,
     redirectCount: report.redirects.length,
+    articleTypes: report.typeCounts,
+    wordStats: report.wordStats,
+    tagCount: report.tagCount,
     errors: report.errors,
     warnings: report.warnings,
   };
-  await writeFile(path.join(reportDir, "astroseo-io.json"), `${JSON.stringify(summary, null, 2)}\n`);
-  const markdown = `# AstroSEO.io Content Audit\n\n- Articles: ${summary.articleCount}\n- Redirects: ${summary.redirectCount}\n- Errors: ${summary.errors.length}\n- Warnings: ${summary.warnings.length}\n\n## Errors\n\n${summary.errors.length ? summary.errors.map((error) => `- ${error}`).join("\n") : "None."}\n`;
-  await writeFile(path.join(reportDir, "astroseo-io.md"), markdown);
+  await writeFile(path.join(reportDir, `${siteSlug}.json`), `${JSON.stringify(summary, null, 2)}\n`);
+  const markdown = [
+    `# ${siteSlug} Content Audit`,
+    "",
+    `- Articles: ${summary.articleCount}`,
+    `- Redirects: ${summary.redirectCount}`,
+    `- Article types: pillar ${report.typeCounts.pillar}, tutorial ${report.typeCounts.tutorial}, troubleshooting ${report.typeCounts.troubleshooting}`,
+    `- Body words: min ${report.wordStats.min}, median ${report.wordStats.median}, max ${report.wordStats.max}, total ${report.wordStats.total}`,
+    `- Tags: ${report.tagCount}`,
+    `- Errors: ${summary.errors.length}`,
+    `- Warnings: ${summary.warnings.length}`,
+    "",
+    "## Errors",
+    "",
+    summary.errors.length ? summary.errors.map((error) => `- ${error}`).join("\n") : "None.",
+    "",
+    "## Warnings",
+    "",
+    summary.warnings.length ? summary.warnings.map((warning) => `- ${warning}`).join("\n") : "None.",
+    "",
+  ].join("\n");
+  await writeFile(path.join(reportDir, `${siteSlug}.md`), markdown);
+  return siteSlug;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const rootDir = process.cwd();
   const report = await auditSite(rootDir);
-  await writeReports(rootDir, report);
+  const siteSlug = await writeReports(rootDir, report);
   console.log(JSON.stringify({
+    site: siteSlug,
     articles: report.articles.length,
     redirects: report.redirects.length,
+    articleTypes: report.typeCounts,
+    wordStats: report.wordStats,
+    tags: report.tagCount,
     errors: report.errors,
     warnings: report.warnings,
   }, null, 2));

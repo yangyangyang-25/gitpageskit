@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "astro dev",
     "start": "astro dev",
+    "clean": "node scripts/clean-dist.mjs",
     "build": "astro build",
     "preview": "astro preview",
     "check": "astro check",
