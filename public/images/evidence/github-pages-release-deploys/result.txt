@@ -1,0 +1,4 @@
+3:on:
+4-  push:
+5-    branches: ["main"]
+6-  workflow_dispatch:

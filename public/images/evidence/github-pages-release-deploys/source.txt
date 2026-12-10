@@ -1,0 +1,1 @@
+grep -n -A3 "^on:" .github/workflows/deploy.yml | head -6

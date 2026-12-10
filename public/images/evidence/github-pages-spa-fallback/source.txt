@@ -1,0 +1,1 @@
+ls public/404.html 2>/dev/null || echo "no 404.html in public"
